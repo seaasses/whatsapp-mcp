@@ -1,0 +1,15 @@
+[Unit]
+Description=Local WhatsApp bridge and MCP server
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+WorkingDirectory=%h/.local/share/whatsapp-mcp/checkout/whatsapp-bridge
+ExecStart=%h/.local/share/whatsapp-mcp/checkout/whatsapp-bridge/whatsapp-bridge-bin --require-paired
+EnvironmentFile=-%h/.config/whatsapp-mcp/bridge.env
+Restart=on-failure
+RestartSec=10s
+UMask=0077
+
+[Install]
+WantedBy=default.target
