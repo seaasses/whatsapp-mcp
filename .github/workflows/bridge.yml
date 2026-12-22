@@ -1,0 +1,21 @@
+name: Bridge checks
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: whatsapp-bridge/go.mod
+          cache-dependency-path: whatsapp-bridge/go.sum
+      - run: go -C whatsapp-bridge build -o "$RUNNER_TEMP/bridge" .
+      - run: go -C whatsapp-bridge test -race ./...
+      - run: go -C whatsapp-bridge vet ./...
+      - run: python3 whatsapp-bridge/test_history.py
+      - uses: astral-sh/setup-uv@v6
+      - run: uv --directory whisper-worker run --locked python -m unittest discover -v
+      - run: bash -n install.sh
+      - run: bash -n whatsapp-bridge/backfill.sh

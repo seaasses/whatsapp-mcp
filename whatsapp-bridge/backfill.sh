@@ -1,32 +1,41 @@
 #!/usr/bin/env bash
-# Fills a gap in one chat by repeated on-demand history requests.
-# usage: backfill.sh <chat_jid> <gap_start "YYYY-MM-DD hh:mm:ss"> <stop_before "YYYY-MM-DD">
-set -u
-CHAT=$1; GAP=$2; STOP=$3
-DIR=$(cd "$(dirname "$0")" && pwd); LOG=$DIR/bridge.log
-oldest() { python3 - "$DIR/store/messages.db" "$CHAT" "$GAP" <<'EOF'
-import sqlite3, sys, time
-for _ in range(60):
+# backfill.sh CHAT_JID "YYYY-MM-DD hh:mm:ss" STOP_DATE [ACCOUNT]
+set -euo pipefail
+python3 - "$@" <<'PY'
+import datetime
+import json
+import sys
+import time
+from urllib.parse import urlencode
+from urllib.request import urlopen
+from urllib.error import HTTPError
+
+if len(sys.argv) not in (4, 5):
+    sys.exit("Expected CHAT_JID AFTER STOP_DATE [ACCOUNT]")
+chat, after, stop = sys.argv[1:4]
+account = sys.argv[4] if len(sys.argv) == 5 else ""
+target = datetime.datetime.fromisoformat(stop).astimezone()
+
+def request(**params):
+    query = urlencode(dict(chat=chat, account=account, **params))
     try:
-        c = sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True, timeout=30)
-        print(c.execute("select min(timestamp) from messages where chat_jid=? and timestamp>?", (sys.argv[2], sys.argv[3])).fetchone()[0] or "")
+        with urlopen("http://127.0.0.1:8080/api/backfill?" + query, timeout=45) as res:
+            return json.load(res)
+    except HTTPError as exc:
+        sys.exit(exc.read().decode())
+
+for _ in range(20):
+    batch = request(after=after, count=50)
+    if datetime.datetime.fromisoformat(batch["anchor_time"]) <= target:
         break
-    except sqlite3.OperationalError:
-        time.sleep(5)
+    while batch["state"] == "waiting":
+        time.sleep(2)
+        batch = request(request_id=batch["request_id"])
+    print(batch["state"], batch["older_messages"], batch["oldest"], flush=True)
+    if batch["state"] != "progress":
+        sys.exit("No earlier messages confirmed")
+    if datetime.datetime.fromisoformat(batch["oldest"].replace("Z", "+00:00")) <= target:
+        break
 else:
-    sys.exit(1)
-EOF
-}
-prev=""
-for round in $(seq 1 20); do
-  cur=$(oldest) || { echo "store unreadable, stopping"; break; }
-  echo "round $round: oldest after gap = $cur"
-  [[ "$cur" < "$STOP" ]] && { echo "reached $STOP"; break; }
-  [[ "$cur" == "$prev" ]] && { echo "no progress, stopping"; break; }
-  prev=$cur
-  n=$(wc -l < "$LOG")
-  curl -s "localhost:8080/api/backfill?chat=$CHAT&count=50&after=$(python3 -c 'import sys,urllib.parse;print(urllib.parse.quote(sys.argv[1]))' "$GAP")"; echo
-  for i in $(seq 1 120); do tail -n +"$n" "$LOG" | grep -aq "History sync complete" && break; sleep 2; done
-  tail -n +"$n" "$LOG" | grep -a "History sync complete" | tail -n 1
-done
-echo "done: oldest after gap = $(oldest)"
+    sys.exit("Reached 20 batches before target")
+PY

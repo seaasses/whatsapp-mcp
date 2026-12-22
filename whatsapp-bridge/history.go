@@ -3,10 +3,10 @@ package main
 import (
 	"cmp"
 	"crypto/sha256"
-	"database/sql"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -25,7 +25,7 @@ func key(m object) messageKey { return messageKey{m["chat_jid"].(string), m["id"
 func (d *reader) history(op string, q readRequest) (any, error) {
 	d.names = map[string]string{}
 	d.users = map[string]string{}
-	names, err := d.rows("SELECT jid,name FROM chats WHERE name IS NOT NULL AND name!=''")
+	names, err := d.rows("SELECT jid,name FROM directory WHERE name IS NOT NULL AND name!=''")
 	if err != nil {
 		return nil, err
 	}
@@ -46,7 +46,7 @@ func (d *reader) history(op string, q readRequest) (any, error) {
 		if q.JID == "" {
 			return nil, invalid("Missing jid")
 		}
-		rows, err := d.rows(projection+"WHERE m.chat_jid=? OR m.sender IN (?,?)"+newest+"LIMIT 1", q.JID, q.JID, strings.Split(q.JID, "@")[0])
+		rows, err := d.rows(projection+"WHERE m.chat_jid IN (?,?) OR m.sender IN (?,?,?,?)"+newest+"LIMIT 1", q.JID, q.Linked, q.JID, strings.Split(q.JID, "@")[0], q.Linked, strings.Split(q.Linked, "@")[0])
 		if err != nil || len(rows) == 0 {
 			return nil, err
 		}
@@ -77,7 +77,75 @@ func (d *reader) preview(m object) {
 	delete(m, "file_length")
 	delete(m, "file_sha256")
 }
+
+// Pass keys in one JSON parameter to avoid SQLite's variable limit on
+// large pages. Keep the same snapshot for parents outside the page.
 func (d *reader) enrich(items []object) error {
+	if len(items) == 0 {
+		return nil
+	}
+	keys := make([][2]string, 0, len(items))
+	seen := map[messageKey]bool{}
+	for _, item := range items {
+		k := key(item)
+		if !seen[k] {
+			keys = append(keys, [2]string{k.chat, k.id})
+			seen[k] = true
+		}
+	}
+	raw, err := json.Marshal(keys)
+	if err != nil {
+		return err
+	}
+	const wanted = `WITH wanted(chat,id) AS (SELECT json_extract(value,'$[0]'),json_extract(value,'$[1]') FROM json_each(?)) `
+	metaRows, err := d.rows(wanted+`SELECT x.chat_jid,x.id,x.metadata_json FROM wanted w CROSS JOIN message_metadata x ON x.chat_jid=w.chat AND x.id=w.id`, string(raw))
+	if err != nil {
+		return err
+	}
+	metadata := map[messageKey]string{}
+	for _, row := range metaRows {
+		metadata[key(row)] = row["metadata_json"].(string)
+	}
+	parents, err := d.rows(wanted+projection+` WHERE (m.chat_jid,m.id) IN
+ (SELECT x.reply_to_chat_jid,x.reply_to_id FROM wanted w CROSS JOIN message_metadata x ON x.chat_jid=w.chat AND x.id=w.id WHERE x.reply_to_id!='')`, string(raw))
+	if err != nil {
+		return err
+	}
+	previews := map[messageKey]object{}
+	for _, parent := range parents {
+		d.preview(parent)
+		previews[key(parent)] = parent
+	}
+	reactionRows, err := d.rows(wanted+`SELECT x.chat_jid,x.message_id AS id,x.sender,x.is_from_me,x.emoji,x.timestamp_ms FROM wanted w CROSS JOIN message_reactions x ON x.chat_jid=w.chat AND x.message_id=w.id WHERE x.emoji!='' ORDER BY x.timestamp_ms,x.sender`, string(raw))
+	if err != nil {
+		return err
+	}
+	byMessage := map[messageKey][]object{}
+	for _, r := range reactionRows {
+		k := key(r)
+		delete(r, "chat_jid")
+		delete(r, "id")
+		byMessage[k] = append(byMessage[k], r)
+	}
+	transcripts := map[string]transcript{}
+	selection := currentTranscriptKey("")
+	rows, err := d.tx.QueryContext(d.ctx, wanted+`SELECT sha256,id,transcription,model,backend,device FROM audio_transcripts WHERE language=? AND model_selection=? AND version=? AND sha256 IN (
+ SELECT lower(hex(m.file_sha256)) FROM wanted w CROSS JOIN messages m ON m.id=w.id AND m.chat_jid=w.chat WHERE m.file_sha256 IS NOT NULL)`, string(raw), selection.language, selection.selection, transcriptVersion)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var digest string
+		var t transcript
+		if err := rows.Scan(&digest, &t.ID, &t.Text, &t.Model, &t.Backend, &t.Device); err != nil {
+			return err
+		}
+		transcripts[digest] = t
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
 	for _, m := range items {
 		k := key(m)
 		if kind, ok := m["media_type"].(string); ok {
@@ -92,11 +160,8 @@ func (d *reader) enrich(items []object) error {
 				sha := hex.EncodeToString(digest)
 				media["sha256"] = sha
 				if isAudioMedia(kind, filename) {
-					t, err := currentTranscriptKey(sha).lookup(d.ctx, d.tx)
-					if err == nil {
+					if t, ok := transcripts[sha]; ok {
 						t.attach(media, true)
-					} else if !errors.Is(err, sql.ErrNoRows) {
-						return err
 					}
 				}
 			}
@@ -113,13 +178,9 @@ func (d *reader) enrich(items []object) error {
 			m["message_type"] = "unknown"
 		}
 		m["reply_to"], m["mentions"], m["is_forwarded"] = nil, nil, nil
-		meta, err := d.rows("SELECT metadata_json FROM message_metadata WHERE chat_jid=? AND id=?", k.chat, k.id)
-		if err != nil {
-			return err
-		}
-		if len(meta) > 0 {
+		if entry, ok := metadata[k]; ok {
 			var data MessageMetadata
-			if err := json.Unmarshal([]byte(meta[0]["metadata_json"].(string)), &data); err != nil {
+			if err := json.Unmarshal([]byte(entry), &data); err != nil {
 				return err
 			}
 			raw, err := json.Marshal(data)
@@ -133,13 +194,8 @@ func (d *reader) enrich(items []object) error {
 			if ref := data.ReplyTo; ref != nil {
 				reply := m["reply_to"].(map[string]any)
 				reply["sender_name"] = d.sender(ref.Sender, false)
-				parent, err := d.rows(projection+"WHERE m.chat_jid=? AND m.id=?", ref.ChatJID, ref.ID)
-				if err != nil {
-					return err
-				}
-				if len(parent) > 0 {
-					d.preview(parent[0])
-					reply["message"] = parent[0]
+				if parent, ok := previews[messageKey{ref.ChatJID, ref.ID}]; ok {
+					reply["message"] = parent
 					reply["resolution"] = "stored"
 				} else if ref.Quoted != nil {
 					reply["resolution"] = "quoted_only"
@@ -148,11 +204,10 @@ func (d *reader) enrich(items []object) error {
 				}
 			}
 		}
-		reactions, err := d.rows(`SELECT sender,is_from_me,emoji,timestamp_ms FROM message_reactions WHERE chat_jid=? AND message_id=? AND emoji!='' ORDER BY timestamp_ms,sender`, k.chat, k.id)
-		if err != nil {
-			return err
-		}
-		for _, r := range reactions {
+		reactions := []object{}
+		for _, reaction := range byMessage[k] {
+			r := maps.Clone(reaction)
+			reactions = append(reactions, r)
 			r["sender_name"] = d.sender(r["sender"], r["is_from_me"])
 			t := time.UnixMilli(r["timestamp_ms"].(int64)).UTC()
 			layout := "2006-01-02T15:04:05"
@@ -247,16 +302,31 @@ func (d *reader) list(q readRequest) (any, error) {
 		}
 	}
 	if q.Chat != "" {
-		sql += " AND m.chat_jid=?"
-		args = append(args, q.Chat)
+		if q.Linked == "" {
+			sql += " AND m.chat_jid=?"
+			args = append(args, q.Chat)
+		} else {
+			sql += " AND m.chat_jid IN (?,?)"
+			args = append(args, q.Chat, q.Linked)
+		}
 	}
 	if q.Sender != "" {
-		sql += " AND substr(m.sender,1,instr(m.sender||'@','@')-1)=?"
-		args = append(args, strings.Split(q.Sender, "@")[0])
+		sender := q.Sender
+		if !strings.Contains(sender, "@") {
+			sender = phoneDigits(sender) + "@s.whatsapp.net"
+		}
+		linked, err := d.linked(sender)
+		if err != nil {
+			return nil, err
+		}
+		sql += " AND m.sender IN (?,?,?,?)"
+		args = append(args, sender, linked, strings.Split(sender, "@")[0], strings.Split(linked, "@")[0])
 	}
 	if q.Query != "" {
-		sql += " AND instr(lower(m.content),lower(?))>0"
-		args = append(args, q.Query)
+		key := currentTranscriptKey("")
+		sql += ` AND (instr(fold(coalesce(m.content,'')),?)>0 OR (m.file_sha256 IS NOT NULL AND EXISTS (
+        SELECT 1 FROM audio_transcripts t WHERE t.sha256=lower(hex(m.file_sha256)) AND t.language=? AND t.model_selection=? AND t.version=? AND instr(fold(t.transcription),?)>0)))`
+		args = append(args, fold(q.Query), key.language, key.selection, transcriptVersion, fold(q.Query))
 	}
 	if q.MediaType != nil {
 		sql += " AND m.media_type=?"
@@ -266,16 +336,34 @@ func (d *reader) list(q readRequest) (any, error) {
 		sql += " AND m.is_from_me=?"
 		args = append(args, *q.IsFromMe)
 	}
+	type cursor struct {
+		Stamp    float64
+		Chat, ID string
+	}
+	if q.Cursor != "" {
+		var c cursor
+		raw, err := base64.RawURLEncoding.DecodeString(q.Cursor)
+		if err != nil || json.Unmarshal(raw, &c) != nil || c.Chat == "" || c.ID == "" || q.Page != 0 {
+			return nil, invalid("invalid cursor or cursor combined with page")
+		}
+		sql += " AND (julianday(m.timestamp),m.chat_jid,m.id)<(?,?,?)"
+		args = append(args, c.Stamp, c.Chat, c.ID)
+	}
 	offset := int64(q.Page) * int64(q.Limit)
 	matches, err := d.rows(sql+newest+"LIMIT ? OFFSET ?", append(args, q.Limit+1, offset)...)
 	if err != nil {
 		return nil, err
 	}
 	more := len(matches) > q.Limit
-	var next any
+	var next, nextCursor any
 	if more {
 		matches = matches[:q.Limit]
-		next = q.Page + 1
+		if q.Cursor == "" {
+			next = q.Page + 1
+		}
+		last := matches[len(matches)-1]
+		raw, _ := json.Marshal(cursor{last["stamp"].(float64), key(last).chat, key(last).id})
+		nextCursor = base64.RawURLEncoding.EncodeToString(raw)
 	}
 	items := slices.Clone(matches)
 	seen := map[messageKey]bool{}
@@ -286,6 +374,10 @@ func (d *reader) list(q readRequest) (any, error) {
 	truncated := false
 	if q.Context {
 		for _, m := range matches {
+			if len(items) >= 500 && (q.Left > 0 || q.Right > 0) {
+				truncated = true
+				break
+			}
 			for i, n := range []int{q.Left, q.Right} {
 				rows, err := d.neighbors(m, n, i == 0)
 				if err != nil {
@@ -312,5 +404,5 @@ func (d *reader) list(q readRequest) (any, error) {
 	if err := d.enrich(items); err != nil {
 		return nil, err
 	}
-	return object{"messages": items, "notes": notes, "order": "chronological", "selection": "newest_matches_first_paginated", "page": q.Page, "limit": q.Limit, "has_more": more, "next_page": next, "matched_count": len(matches), "returned_count": len(items), "context_truncated": truncated}, nil
+	return object{"messages": items, "notes": notes, "order": "chronological", "selection": "newest_matches_first_paginated", "page": q.Page, "limit": q.Limit, "has_more": more, "next_page": next, "next_cursor": nextCursor, "matched_count": len(matches), "returned_count": len(items), "context_truncated": truncated}, nil
 }

@@ -20,7 +20,9 @@
           "description": "User-chosen name for this WhatsApp account, such as pessoal or trabalho."
         }
       },
-      "required": ["alias"],
+      "required": [
+        "alias"
+      ],
       "additionalProperties": false
     }
   },
@@ -40,7 +42,10 @@
           "description": "New, unused alias."
         }
       },
-      "required": ["account", "new_alias"],
+      "required": [
+        "account",
+        "new_alias"
+      ],
       "additionalProperties": false
     }
   },
@@ -56,7 +61,11 @@
         },
         "action": {
           "type": "string",
-          "enum": ["start", "status", "cancel"],
+          "enum": [
+            "start",
+            "status",
+            "cancel"
+          ],
           "default": "start"
         },
         "attempt_id": {
@@ -69,7 +78,7 @@
   },
   {
     "name": "search_contacts",
-    "description": "Search WhatsApp contacts by name or phone number.\n    \n    Args:\n        query: Search term to match against contact names or phone numbers\n    ",
+    "description": "Search direct chats by local nickname, address book, profile name, business, JID or phone. A LID is not a phone number. Return candidates for ambiguous names.",
     "inputSchema": {
       "properties": {
         "query": {
@@ -79,6 +88,16 @@
         "account": {
           "type": "string",
           "description": "WhatsApp account alias from list_accounts. Required when multiple accounts are configured; optional for a single account."
+        },
+        "wait_for_sync_seconds": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 30,
+          "description": "Wait for offline delivery and pending history work up to this many seconds."
+        },
+        "with_status": {
+          "type": "boolean",
+          "description": "Include sync_status and wrap legacy results in result where necessary."
         }
       },
       "required": [
@@ -91,7 +110,7 @@
   },
   {
     "name": "list_messages",
-    "description": "Read all message types (including text and media) in both directions by default. For general requests for messages, history or summaries, omit media_type and is_from_me. Omitted or null means unrestricted for each filter. Apply only explicitly requested restrictions. Filters apply before pagination. With include_context=true, neighbors may fall outside the filters and are marked is_match=false. Use include_context=false to return only matches.\n    Read messages as structured JSON with explicit reply links, quoted previews,\n    sender identity, media metadata, mentions, forwarding flags and observed reactions.\n    Use media.transcription when already saved. Listing messages never runs Whisper. Selects newest matching messages by page, then returns them chronologically with\n    deduplicated neighbors marked is_match=false. reply_to is independent of\n    include_context and resolves parents outside the page. Uncaptured metadata is unknown.\n    Follow the top-level has_more and next_page fields. Check sync_status for WhatsApp connectivity, offline delivery and the most recent message stored locally, independent of the search filters. Saved sessions reconnect automatically. If offline, recovering or synchronizing, share available results with the latest local timestamp and recheck when recency matters. Only request user input for a required QR pairing. Offline delivery can finish before history import starts. Report whether the import is in progress, an observed stream finished, or completion is unconfirmed. Treat overall history completeness as unverified.\n    \n    Args:\n        after: ISO-8601 exclusive lower bound with timezone, e.g. 2026-11-18T00:00:00-03:00\n        before: ISO-8601 exclusive upper bound with timezone\n        sender_phone_number: Optional phone number to filter messages by sender\n        chat_jid: Optional chat JID to filter messages by chat\n        query: Optional search term to filter messages by content\n        media_type: Restrict to audio, image, video, document or sticker only when requested.\n        is_from_me: true for sent only, false for received only, omitted or null for both.\n        limit: Matching messages per page, 1-10000 (neighbors may increase returned_count)\n        page: Page number for pagination (default 0)\n        include_context: Whether to include messages before and after matches (default True)\n        context_before: Number of messages to include before each match (default 1)\n        context_after: Number of messages to include after each match (default 1)\n    ",
+    "description": "Read all message types (including text and media) in both directions by default. For general requests for messages, history or summaries, omit media_type and is_from_me. Omitted or null means unrestricted for each filter. Apply only explicitly requested restrictions. Filters apply before pagination. With include_context=true, neighbors may fall outside the filters and are marked is_match=false. Use include_context=false to return only matches.\n    Read messages as structured JSON with explicit reply links, quoted previews,\n    sender identity, media metadata, mentions, forwarding flags and observed reactions.\n    Use media.transcription when already saved. Listing messages never runs Whisper. Selects newest matching messages by page, then returns them chronologically with\n    deduplicated neighbors marked is_match=false. reply_to is independent of\n    include_context and resolves parents outside the page. Uncaptured metadata is unknown.\n    Follow the top-level has_more and next_page fields. Check sync_status for WhatsApp connectivity, offline delivery and the most recent message stored locally, independent of the search filters. Saved sessions reconnect automatically. If offline, recovering or synchronizing, share available results with the latest local timestamp and recheck when recency matters. Only request user input for a required QR pairing. Offline delivery can finish before history import starts. Report whether the import is in progress, an observed stream finished, or completion is unconfirmed. Treat overall history completeness as unverified.\n    \n    Args:\n        after: ISO-8601 exclusive lower bound with timezone, e.g. 2026-11-18T00:00:00-03:00\n        before: ISO-8601 exclusive upper bound with timezone\n        sender_phone_number: Optional phone number to filter messages by sender\n        chat_jid: Optional chat JID to filter messages by chat\n        query: Optional search term to filter messages by content\n        media_type: Restrict to audio, image, video, document or sticker only when requested.\n        is_from_me: true for sent only, false for received only, omitted or null for both.\n        limit: Matching messages per page, 1-10000 (neighbors may increase returned_count)\n        page: Page number for pagination (default 0)\n        include_context: Whether to include messages before and after matches (default True)\n        context_before: Number of messages to include before each match (default 1)\n        context_after: Number of messages to include after each match (default 1)\n     Search ignores case and accents and includes cached transcripts. Prefer next_cursor for pagination.",
     "inputSchema": {
       "properties": {
         "after": {
@@ -130,22 +149,37 @@
           "default": null,
           "title": "Sender Phone Number"
         },
-      "media_type": {
-        "description": "Omit or pass null for all messages, including text and every media type. Set only when the user asks for a particular media type. Use audio for voice notes.",
-        "anyOf": [
-          { "type": "string", "enum": ["audio", "image", "video", "document", "sticker"] },
-          { "type": "null" }
-        ],
-        "default": null
-      },
-      "is_from_me": {
-        "description": "Omit or pass null for both directions. Set true only for messages sent by this account, false only for messages received by it. A request for a conversation with a contact includes both directions.",
-        "anyOf": [
-          { "type": "boolean" },
-          { "type": "null" }
-        ],
-        "default": null
-      },
+        "media_type": {
+          "description": "Omit or pass null for all messages, including text and every media type. Set only when the user asks for a particular media type. Use audio for voice notes.",
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": [
+                "audio",
+                "image",
+                "video",
+                "document",
+                "sticker"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "is_from_me": {
+          "description": "Omit or pass null for both directions. Set true only for messages sent by this account, false only for messages received by it. A request for a conversation with a contact includes both directions.",
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "chat_jid": {
           "anyOf": [
             {
@@ -200,6 +234,21 @@
         "account": {
           "type": "string",
           "description": "WhatsApp account alias from list_accounts. Required when multiple accounts are configured; optional for a single account."
+        },
+        "wait_for_sync_seconds": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 30,
+          "description": "Wait for offline delivery and pending history work up to this many seconds."
+        },
+        "cursor": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Use next_cursor with identical filters and omit page."
+        },
+        "exact_chat": {
+          "type": "boolean",
+          "description": "Restrict to the original JID. Otherwise linked LID and phone chats are read together."
         }
       },
       "title": "list_messagesArguments",
@@ -247,6 +296,16 @@
         "account": {
           "type": "string",
           "description": "WhatsApp account alias from list_accounts. Required when multiple accounts are configured; optional for a single account."
+        },
+        "wait_for_sync_seconds": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 30,
+          "description": "Wait for offline delivery and pending history work up to this many seconds."
+        },
+        "with_status": {
+          "type": "boolean",
+          "description": "Include sync_status and wrap legacy results in result where necessary."
         }
       },
       "title": "list_chatsArguments",
@@ -271,6 +330,16 @@
         "account": {
           "type": "string",
           "description": "WhatsApp account alias from list_accounts. Required when multiple accounts are configured; optional for a single account."
+        },
+        "wait_for_sync_seconds": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 30,
+          "description": "Wait for offline delivery and pending history work up to this many seconds."
+        },
+        "with_status": {
+          "type": "boolean",
+          "description": "Include sync_status and wrap legacy results in result where necessary."
         }
       },
       "required": [
@@ -283,7 +352,7 @@
   },
   {
     "name": "get_direct_chat_by_contact",
-    "description": "Get WhatsApp chat metadata by sender phone number.\n    \n    Args:\n        sender_phone_number: The phone number to search for\n    ",
+    "description": "Resolve a complete phone number exactly, including linked LID conversations.",
     "inputSchema": {
       "properties": {
         "sender_phone_number": {
@@ -293,6 +362,16 @@
         "account": {
           "type": "string",
           "description": "WhatsApp account alias from list_accounts. Required when multiple accounts are configured; optional for a single account."
+        },
+        "wait_for_sync_seconds": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 30,
+          "description": "Wait for offline delivery and pending history work up to this many seconds."
+        },
+        "with_status": {
+          "type": "boolean",
+          "description": "Include sync_status and wrap legacy results in result where necessary."
         }
       },
       "required": [
@@ -325,6 +404,16 @@
         "account": {
           "type": "string",
           "description": "WhatsApp account alias from list_accounts. Required when multiple accounts are configured; optional for a single account."
+        },
+        "wait_for_sync_seconds": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 30,
+          "description": "Wait for offline delivery and pending history work up to this many seconds."
+        },
+        "with_status": {
+          "type": "boolean",
+          "description": "Include sync_status and wrap legacy results in result where necessary."
         }
       },
       "required": [
@@ -347,6 +436,16 @@
         "account": {
           "type": "string",
           "description": "WhatsApp account alias from list_accounts. Required when multiple accounts are configured; optional for a single account."
+        },
+        "wait_for_sync_seconds": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 30,
+          "description": "Wait for offline delivery and pending history work up to this many seconds."
+        },
+        "with_status": {
+          "type": "boolean",
+          "description": "Include sync_status and wrap legacy results in result where necessary."
         }
       },
       "required": [
@@ -396,6 +495,12 @@
         "account": {
           "type": "string",
           "description": "WhatsApp account alias from list_accounts. Required when multiple accounts are configured; optional for a single account."
+        },
+        "wait_for_sync_seconds": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 30,
+          "description": "Wait for offline delivery and pending history work up to this many seconds."
         }
       },
       "required": [
@@ -408,7 +513,7 @@
   },
   {
     "name": "send_message",
-    "description": "Send a WhatsApp message to a person or group. For group chats use the JID.\n\n    Args:\n        recipient: The recipient - either a phone number with country code but no + or other symbols,\n                 or a JID (e.g., \"123456789@s.whatsapp.net\" or a group JID like \"123456789@g.us\")\n        message: The message text to send\n    \n    Returns:\n        A dictionary containing success status and a status message\n    ",
+    "description": "Send a WhatsApp message to a person or group. For group chats use the JID.\n\n    Args:\n        recipient: The recipient - either a phone number with country code but no + or other symbols,\n                 or a JID (e.g., \"123456789@s.whatsapp.net\" or a group JID like \"123456789@g.us\")\n        message: The message text to send\n    \n    Returns:\n        A dictionary containing success status and a status message\n     Supports quoted replies. Preview first and reuse its key to avoid duplicate sends.",
     "inputSchema": {
       "properties": {
         "recipient": {
@@ -422,6 +527,26 @@
         "account": {
           "type": "string",
           "description": "WhatsApp account alias from list_accounts. Required when multiple accounts are configured; optional for a single account."
+        },
+        "reply_to_chat_jid": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Original chat JID, matching recipient."
+        },
+        "reply_to_message_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Quote this exact message from the recipient chat."
+        },
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "Reuse for the same logical send, including retries."
+        },
+        "preview": {
+          "type": "boolean",
+          "description": "Validate and show the recipient and quote without uploading or sending."
         }
       },
       "required": [
@@ -435,7 +560,7 @@
   },
   {
     "name": "send_file",
-    "description": "Send a file such as a picture, raw audio, video or document via WhatsApp to the specified recipient. For group messages use the JID.\n    \n    Args:\n        recipient: The recipient - either a phone number with country code but no + or other symbols,\n                 or a JID (e.g., \"123456789@s.whatsapp.net\" or a group JID like \"123456789@g.us\")\n        media_path: The absolute path to the media file to send (image, video, document)\n    \n    Returns:\n        A dictionary containing success status and a status message\n    ",
+    "description": "Send a file such as a picture, raw audio, video or document via WhatsApp to the specified recipient. For group messages use the JID.\n    \n    Args:\n        recipient: The recipient - either a phone number with country code but no + or other symbols,\n                 or a JID (e.g., \"123456789@s.whatsapp.net\" or a group JID like \"123456789@g.us\")\n        media_path: The absolute path to the media file to send (image, video, document)\n    \n    Returns:\n        A dictionary containing success status and a status message\n     Supports quoted replies. Preview first and reuse its key to avoid duplicate sends.",
     "inputSchema": {
       "properties": {
         "recipient": {
@@ -449,6 +574,26 @@
         "account": {
           "type": "string",
           "description": "WhatsApp account alias from list_accounts. Required when multiple accounts are configured; optional for a single account."
+        },
+        "reply_to_chat_jid": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Original chat JID, matching recipient."
+        },
+        "reply_to_message_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Quote this exact message from the recipient chat."
+        },
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "Reuse for the same logical send, including retries."
+        },
+        "preview": {
+          "type": "boolean",
+          "description": "Validate and show the recipient and quote without uploading or sending."
         }
       },
       "required": [
@@ -462,7 +607,7 @@
   },
   {
     "name": "send_audio_message",
-    "description": "Send any audio file as a WhatsApp audio message to the specified recipient. For group messages use the JID. If it errors due to ffmpeg not being installed, use send_file instead.\n    \n    Args:\n        recipient: The recipient - either a phone number with country code but no + or other symbols,\n                 or a JID (e.g., \"123456789@s.whatsapp.net\" or a group JID like \"123456789@g.us\")\n        media_path: The absolute path to the audio file to send (will be converted to Opus .ogg if it's not a .ogg file)\n    \n    Returns:\n        A dictionary containing success status and a status message\n    ",
+    "description": "Send any audio file as a WhatsApp audio message to the specified recipient. For group messages use the JID. If it errors due to ffmpeg not being installed, use send_file instead.\n    \n    Args:\n        recipient: The recipient - either a phone number with country code but no + or other symbols,\n                 or a JID (e.g., \"123456789@s.whatsapp.net\" or a group JID like \"123456789@g.us\")\n        media_path: The absolute path to the audio file to send (will be converted to Opus .ogg if it's not a .ogg file)\n    \n    Returns:\n        A dictionary containing success status and a status message\n     Supports quoted replies. Preview first and reuse its key to avoid duplicate sends.",
     "inputSchema": {
       "properties": {
         "recipient": {
@@ -476,6 +621,26 @@
         "account": {
           "type": "string",
           "description": "WhatsApp account alias from list_accounts. Required when multiple accounts are configured; optional for a single account."
+        },
+        "reply_to_chat_jid": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Original chat JID, matching recipient."
+        },
+        "reply_to_message_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Quote this exact message from the recipient chat."
+        },
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "Reuse for the same logical send, including retries."
+        },
+        "preview": {
+          "type": "boolean",
+          "description": "Validate and show the recipient and quote without uploading or sending."
         }
       },
       "required": [
@@ -512,6 +677,85 @@
       "title": "download_mediaArguments",
       "type": "object",
       "additionalProperties": false
+    }
+  },
+  {
+    "name": "set_contact_nickname",
+    "description": "Set an account-local nickname for an existing direct chat, only when requested. Empty string clears it.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "account": {
+          "type": "string"
+        },
+        "chat_jid": {
+          "type": "string",
+          "minLength": 1
+        },
+        "nickname": {
+          "type": "string",
+          "maxLength": 100
+        }
+      },
+      "required": [
+        "chat_jid",
+        "nickname"
+      ]
+    }
+  },
+  {
+    "name": "get_send_status",
+    "description": "Check a previous request without sending. Unknown means confirmation is unavailable.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "account": {
+          "type": "string"
+        },
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "idempotency_key"
+      ]
+    }
+  },
+  {
+    "name": "backfill_history",
+    "description": "When requested, ask the paired phone for older messages in a chat. Poll with request_id and chat_jid for observed progress relative to that anchor.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "account": {
+          "type": "string"
+        },
+        "chat_jid": {
+          "type": "string",
+          "minLength": 1
+        },
+        "request_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "after": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Optional exclusive lower bound with timezone."
+        },
+        "count": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        }
+      },
+      "required": [
+        "chat_jid"
+      ]
     }
   }
 ]

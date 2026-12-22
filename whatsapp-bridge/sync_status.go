@@ -93,6 +93,7 @@ type syncTracker struct {
 	lastKeepaliveOK    time.Time
 	lastMessageEventAt time.Time
 	lastStorageErrorAt time.Time
+	pendingWrites      map[messageKey]bool
 }
 
 // IsLoggedIn can still reflect the previous socket until authentication.
@@ -154,12 +155,25 @@ func (s *syncTracker) observe(event any) {
 	}
 }
 
-func (s *syncTracker) messageProcessed(err error) {
+func (s *syncTracker) recordWrite(key messageKey, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err != nil {
-		s.lastStorageErrorAt = time.Now()
-	} else {
+	if err == nil {
+		delete(s.pendingWrites, key)
+		return
+	}
+	if s.pendingWrites == nil {
+		s.pendingWrites = map[messageKey]bool{}
+	}
+	s.pendingWrites[key] = true
+	s.lastStorageErrorAt = time.Now()
+}
+
+func (s *syncTracker) messageProcessed(key messageKey, err error) {
+	s.recordWrite(key, err)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err == nil {
 		s.lastMessageEventAt = time.Now()
 	}
 }
@@ -214,10 +228,17 @@ func statusTime(t time.Time) any {
 	return t.UTC()
 }
 
-func (s *syncTracker) snapshot(connected, authenticated bool) object {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+type linkState struct {
+	connection   string
+	offline      string
+	loggedOut    bool
+	needsPairing bool
+	blocked      string
+	lastOK       time.Time
+}
 
+// Caller holds the tracker's mutex.
+func (s *syncTracker) linkState(connected, authenticated bool) linkState {
 	connection := "connected"
 	switch {
 	case s.loggedOut || !connected:
@@ -232,6 +253,15 @@ func (s *syncTracker) snapshot(connected, authenticated bool) object {
 	if offlinePhase == "" || !connected || !authenticated {
 		offlinePhase = "unknown"
 	}
+	return linkState{connection: connection, offline: offlinePhase, loggedOut: s.loggedOut, blocked: s.recoveryBlocked, lastOK: s.lastKeepaliveOK.UTC()}
+}
+
+func (s *syncTracker) snapshot(connected, authenticated bool) object {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	link := s.linkState(connected, authenticated)
+	connection, offlinePhase := link.connection, link.offline
 	var offlineCount, offlineCompleted any
 	if offlinePhase != "unknown" {
 		offlineCount = s.offlineEvents
@@ -277,7 +307,7 @@ func (s *syncTracker) snapshot(connected, authenticated bool) object {
 	case connection == "authenticating" || offlinePhase == "receiving" ||
 		historyImport == "processing" || historyImport == "awaiting_batches" || historyImport == "awaiting_initial_history":
 		syncState = "in_progress"
-	case offlinePhase == "delivered" && historyImport == "observed_full_stream_imported" && s.lastStorageErrorAt.IsZero():
+	case offlinePhase == "delivered" && historyImport == "observed_full_stream_imported" && len(s.pendingWrites) == 0:
 		syncState = "observed_import_complete"
 	}
 	result := object{
@@ -296,6 +326,7 @@ func (s *syncTracker) snapshot(connected, authenticated bool) object {
 		"history_batches_in_progress":     s.historyInProgress,
 		"last_history_batch_at":           statusTime(s.lastHistoryBatchAt),
 		"last_message_event_processed_at": statusTime(s.lastMessageEventAt),
+		"pending_storage_errors":          len(s.pendingWrites),
 		"last_storage_error_at":           statusTime(s.lastStorageErrorAt),
 		"last_keepalive_observed_ok_at":   statusTime(s.lastKeepaliveOK),
 	}
@@ -353,8 +384,8 @@ func (d *reader) latestLocalMessage(chat string) (any, error) {
 	query := "SELECT strftime('%Y-%m-%dT%H:%M:%fZ', max(julianday(timestamp))) FROM messages"
 	var args []any
 	if chat != "" {
-		query += " WHERE chat_jid = ?"
-		args = append(args, chat)
+		query += " WHERE chat_jid IN (?,?)"
+		args = append(args, chat, d.linkedChat)
 	}
 	var timestamp sql.NullString
 	if err := d.tx.QueryRowContext(d.ctx, query, args...).Scan(&timestamp); err != nil {

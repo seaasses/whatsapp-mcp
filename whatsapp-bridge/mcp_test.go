@@ -19,7 +19,7 @@ func TestMCPFixture(t *testing.T) {
 	if path == "" {
 		t.Skip("started by integration tests")
 	}
-	db, err := sql.Open("sqlite3", "file:"+path+"?mode=ro")
+	db, err := sql.Open("whatsapp_history", "file:"+path+"?mode=ro")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -50,7 +50,7 @@ func TestMCPFixture(t *testing.T) {
 	for _, config := range configs {
 		history := db
 		if config.alias == "work" {
-			history, err = sql.Open("sqlite3", "file:"+second+"?mode=ro")
+			history, err = sql.Open("whatsapp_history", "file:"+second+"?mode=ro")
 			if err != nil {
 				t.Fatal(err)
 			}

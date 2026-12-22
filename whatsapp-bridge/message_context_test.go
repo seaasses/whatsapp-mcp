@@ -155,3 +155,62 @@ func TestLiveAndHistoryCaptureIdenticalReplyContext(t *testing.T) {
 		t.Fatalf("ingestion paths differ: %s %s %s", live, history, sender)
 	}
 }
+
+func TestPartialReplayAndHistoryWithIncompleteFirstItem(t *testing.T) {
+	s := contextStore(t)
+	web := &waWeb.WebMessageInfo{Key: &waProto.MessageKey{ID: proto.String("valid")}, Participant: proto.String("author@lid"), MessageTimestamp: proto.Uint64(1001), Message: &waProto.Message{ExtendedTextMessage: &waProto.ExtendedTextMessage{Text: proto.String("hello"), ContextInfo: &waProto.ContextInfo{StanzaID: proto.String("parent"), MentionedJID: []string{"someone@lid"}}}}}
+	batch := &waHistory.Conversation{ID: proto.String("chat@g.us"), Messages: []*waHistory.HistorySyncMsg{{Message: &waWeb.WebMessageInfo{}}, {Message: web}}}
+	sync := &events.HistorySync{Data: &waHistory.HistorySync{Conversations: []*waHistory.Conversation{batch}}}
+	handleHistorySync(&whatsmeow.Client{}, s, sync, waLog.Noop)
+	var sender string
+	if err := s.db.QueryRow("SELECT sender FROM messages WHERE id='valid'").Scan(&sender); err != nil || sender != "author@lid" {
+		t.Fatal(err, sender)
+	}
+	if err := s.StoreIncoming("valid", "chat@g.us", sender, time.Unix(1001, 0), false, &waProto.Message{Conversation: proto.String("hello")}); err != nil {
+		t.Fatal(err)
+	}
+	var data string
+	var m MessageMetadata
+	if err := s.db.QueryRow("SELECT metadata_json FROM message_metadata WHERE id='valid'").Scan(&data); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(data), &m); err != nil || m.ReplyTo == nil || m.ReplyTo.ID != "parent" || len(m.Mentions) != 1 {
+		t.Fatal(err, m)
+	}
+}
+
+func TestWriteUnderReadSnapshotAndRollback(t *testing.T) {
+	s := contextStore(t)
+	tx, err := s.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	var n int
+	if err := tx.QueryRow("SELECT count(*) FROM messages").Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	write := func(id string, ts int64) error {
+		return s.ingest(id, "chat@g.us", "author@lid", "", time.Unix(ts, 0), false, &waProto.Message{Conversation: proto.String("hello")})
+	}
+	if err := write("ok", 1001); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.QueryRow("SELECT count(*) FROM messages").Scan(&n); err != nil || n != 0 {
+		t.Fatal("snapshot changed", err)
+	}
+	tx.Rollback()
+	if _, err := s.db.Exec("CREATE TRIGGER reject_metadata BEFORE INSERT ON message_metadata BEGIN SELECT RAISE(ABORT,'test failure'); END"); err != nil {
+		t.Fatal(err)
+	}
+	if err := write("rollback", 1002); err == nil {
+		t.Fatal("missing failure")
+	}
+	var stamp time.Time
+	if err := s.db.QueryRow("SELECT last_message_time FROM chats").Scan(&stamp); err != nil || stamp.Unix() != 1001 {
+		t.Fatal(err, stamp)
+	}
+	if err := s.db.QueryRow("SELECT count(*) FROM messages").Scan(&n); err != nil || n != 1 {
+		t.Fatal(err, n)
+	}
+}

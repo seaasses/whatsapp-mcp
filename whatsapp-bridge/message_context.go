@@ -1,10 +1,13 @@
 package main
 
 import (
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
+	"github.com/mattn/go-sqlite3"
 	waProto "go.mau.fi/whatsmeow/binary/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
 )
@@ -45,7 +48,9 @@ func (store *MessageStore) initContextSchema() error {
 		);
 		CREATE INDEX IF NOT EXISTS message_reply_idx ON message_metadata(reply_to_chat_jid, reply_to_id);
 		CREATE INDEX IF NOT EXISTS message_timeline_idx ON messages(chat_jid, timestamp, id);
-		CREATE TABLE IF NOT EXISTS message_reactions (
+		CREATE INDEX IF NOT EXISTS message_time_jd ON messages(chat_jid,julianday(timestamp),id);
+        CREATE INDEX IF NOT EXISTS global_time_jd ON messages(julianday(timestamp),chat_jid,id);
+        CREATE TABLE IF NOT EXISTS message_reactions (
 			chat_jid TEXT NOT NULL, message_id TEXT NOT NULL, sender TEXT NOT NULL,
 			is_from_me BOOLEAN NOT NULL, emoji TEXT NOT NULL, timestamp_ms INTEGER NOT NULL,
 			PRIMARY KEY (chat_jid, message_id, sender)
@@ -181,7 +186,38 @@ func extractMessageMetadata(raw *waProto.Message, chatJID string) (*waProto.Mess
 
 // Both history sync and live delivery use the same decoder and atomic write.
 func (store *MessageStore) StoreIncoming(id, chatJID, sender string, timestamp time.Time, isFromMe bool, raw *waProto.Message) error {
+	return store.ingest(id, chatJID, sender, "", timestamp, isFromMe, raw)
+}
+
+func (store *MessageStore) ingest(id, chatJID, sender, name string, timestamp time.Time, isFromMe bool, raw *waProto.Message) error {
+	if id == "" || chatJID == "" || timestamp.IsZero() {
+		return errors.New("missing message identity or timestamp")
+	}
 	msg, meta := extractMessageMetadata(raw, chatJID)
+	if msg == nil || meta.MessageType == "protocol" {
+		return nil
+	}
+	store.writeMu.Lock()
+	defer store.writeMu.Unlock()
+	for attempt := 0; ; attempt++ {
+		err := store.ingestOnce(id, chatJID, sender, name, timestamp, isFromMe, msg, meta)
+		var sqliteErr sqlite3.Error
+		if attempt >= 2 || !errors.As(err, &sqliteErr) || (sqliteErr.Code != sqlite3.ErrBusy && sqliteErr.Code != sqlite3.ErrLocked) {
+			return err
+		}
+		time.Sleep(time.Duration(attempt+1) * 50 * time.Millisecond)
+	}
+}
+
+func (store *MessageStore) ingestOnce(id, chatJID, sender, name string, timestamp time.Time, isFromMe bool, msg *waProto.Message, meta MessageMetadata) error {
+	tx, err := store.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := storeChat(tx, chatJID, name, timestamp); err != nil {
+		return err
+	}
 	if reaction := msg.GetReactionMessage(); reaction != nil {
 		if reaction.GetKey().GetID() == "" {
 			return nil
@@ -191,39 +227,57 @@ func (store *MessageStore) StoreIncoming(id, chatJID, sender string, timestamp t
 			ts = timestamp.UnixMilli()
 		}
 		// Empty emoji is a tombstone: an older sync must not resurrect a removed reaction.
-		_, err := store.db.Exec(`INSERT INTO message_reactions
+		_, err = tx.Exec(`INSERT INTO message_reactions
 			(chat_jid, message_id, sender, is_from_me, emoji, timestamp_ms) VALUES (?, ?, ?, ?, ?, ?)
 			ON CONFLICT(chat_jid, message_id, sender) DO UPDATE SET
 			emoji=excluded.emoji, timestamp_ms=excluded.timestamp_ms, is_from_me=excluded.is_from_me
 			WHERE excluded.timestamp_ms > message_reactions.timestamp_ms`,
 			chatJID, reaction.GetKey().GetID(), sender, isFromMe, reaction.GetText(), ts)
-		return err
-	}
-	// Protocol/control messages are not conversational text.
-	if msg == nil || meta.MessageType == "protocol" {
-		return nil
+		if err != nil {
+			return err
+		}
+		return tx.Commit()
 	}
 	content := extractTextContent(msg)
 	mediaType, filename, url, mediaKey, sha, encSHA, length := extractMediaInfo(msg)
 	if content == "" && mediaType == "" {
 		content = fmt.Sprintf("[%s message]", meta.MessageType)
 	}
+	var existing string
+	err = tx.QueryRow("SELECT metadata_json FROM message_metadata WHERE chat_jid=? AND id=?", chatJID, id).Scan(&existing)
+	if err == nil {
+		var old MessageMetadata
+		if err := json.Unmarshal([]byte(existing), &old); err != nil {
+			return err
+		}
+		if meta.MessageType == "unknown" || (meta.MessageType == "text" && old.MimeType != "") {
+			meta.MessageType = old.MessageType
+		}
+		if len(meta.Mentions) == 0 && len(old.Mentions) > 0 {
+			meta.Mentions = old.Mentions
+		}
+		meta.IsForwarded = meta.IsForwarded || old.IsForwarded
+		meta.IsViewOnce = meta.IsViewOnce || old.IsViewOnce
+		meta.IsEphemeral = meta.IsEphemeral || old.IsEphemeral
+		if meta.ReplyTo == nil {
+			meta.ReplyTo = old.ReplyTo
+		}
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
 	data, err := json.Marshal(meta)
 	if err != nil {
 		return err
 	}
-	tx, err := store.db.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
 	_, err = tx.Exec(`INSERT INTO messages
 		(id, chat_jid, sender, content, timestamp, is_from_me, media_type, filename, url, media_key, file_sha256, file_enc_sha256, file_length)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id, chat_jid) DO UPDATE SET
-		sender=excluded.sender, content=excluded.content, media_type=excluded.media_type,
-		filename=COALESCE(NULLIF(messages.filename, ''), excluded.filename), url=excluded.url, media_key=excluded.media_key,
-		file_sha256=excluded.file_sha256, file_enc_sha256=excluded.file_enc_sha256, file_length=excluded.file_length`,
+		sender=coalesce(nullif(excluded.sender,''),messages.sender),
+        content=CASE WHEN excluded.content IN ('','[unknown message]') AND messages.content!='' THEN messages.content ELSE excluded.content END,
+        media_type=coalesce(nullif(excluded.media_type,''),messages.media_type),
+		filename=COALESCE(NULLIF(messages.filename, ''), excluded.filename), url=coalesce(nullif(excluded.url,''),messages.url),media_key=coalesce(excluded.media_key,messages.media_key),
+		file_sha256=coalesce(excluded.file_sha256,messages.file_sha256), file_enc_sha256=coalesce(excluded.file_enc_sha256,messages.file_enc_sha256), file_length=coalesce(nullif(excluded.file_length,0),messages.file_length)`,
 		id, chatJID, sender, content, timestamp, isFromMe, mediaType, filename, url, mediaKey, sha, encSHA, length)
 	if err != nil {
 		return err
@@ -234,10 +288,17 @@ func (store *MessageStore) StoreIncoming(id, chatJID, sender string, timestamp t
 	}
 	_, err = tx.Exec(`INSERT INTO message_metadata(id, chat_jid, metadata_json, reply_to_id, reply_to_chat_jid)
 		VALUES (?, ?, ?, ?, ?) ON CONFLICT(id, chat_jid) DO UPDATE SET
-		metadata_json=excluded.metadata_json, reply_to_id=excluded.reply_to_id, reply_to_chat_jid=excluded.reply_to_chat_jid`,
+		metadata_json=json_patch(message_metadata.metadata_json,excluded.metadata_json),
+        reply_to_id=coalesce(nullif(excluded.reply_to_id,''),message_metadata.reply_to_id),
+        reply_to_chat_jid=coalesce(nullif(excluded.reply_to_chat_jid,''),message_metadata.reply_to_chat_jid)`,
 		id, chatJID, string(data), replyID, replyChat)
 	if err != nil {
 		return err
+	}
+	if isFromMe {
+		if _, err := tx.Exec("UPDATE outgoing_requests SET state='confirmed',updated_at=CURRENT_TIMESTAMP WHERE state='unknown' AND message_id=? AND chat_jid=?", id, chatJID); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }

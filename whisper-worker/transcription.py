@@ -60,13 +60,22 @@ def audio_samples(path):
     import av
     import numpy as np
     resampler = av.AudioResampler(format="fltp", layout="mono", rate=16000)
+    # Bound the decoded working set, even for long recordings.
+    blocks = []
+    size = 0
     with av.open(path, options={"protocol_whitelist": "file"}) as source:
-        blocks = [frame.to_ndarray().ravel() for packet in source.decode(audio=0)
-                  for frame in resampler.resample(packet)]
+        for packet in source.decode(audio=0):
+            for frame in resampler.resample(packet):
+                block = frame.to_ndarray().ravel()
+                blocks.append(block)
+                size += block.size
+                if size >= 16000 * 300:
+                    yield np.concatenate(blocks)
+                    blocks.clear()
+                    size = 0
         blocks.extend(frame.to_ndarray().ravel() for frame in resampler.resample(None))
-    if not blocks:
-        raise ValueError("Empty audio")
-    return np.concatenate(blocks)
+    if blocks:
+        yield np.concatenate(blocks)
 
 
 def load_model(backend, device, size, language):
@@ -112,8 +121,18 @@ class Engine:
             self.language = None
 
     def run(self, path):
+        parts = []
+        result = None
+        for samples in audio_samples(path):
+            result = self.run_chunk(samples)
+            parts.append(result["transcription"])
+        if result is None:
+            raise ValueError("Empty audio")
+        result["transcription"] = " ".join(parts).strip()
+        return result
+
+    def run_chunk(self, samples):
         import psutil
-        samples = audio_samples(path)
         while True:
             backend, device, memory = self.gpu or self.cpu
             try:

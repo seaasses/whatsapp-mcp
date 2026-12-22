@@ -10,3 +10,6 @@ __pycache__/
 .venv/
 
 /whatsapp-bridge/account-stores/
+
+/whatsapp-bridge/go.mod.prev*
+/whatsapp-bridge/go.sum.prev*

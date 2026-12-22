@@ -54,6 +54,9 @@ class MessageReaderTests(unittest.TestCase):
             CREATE TABLE message_reactions (chat_jid TEXT, message_id TEXT, sender TEXT, is_from_me BOOLEAN, emoji TEXT, timestamp_ms INTEGER);
             INSERT INTO chats VALUES ('a@lid','Alice',NULL),('b@lid','Bob',NULL);
         ''')
+        self.conn.executescript(Path(__file__).with_name("directory.sql").read_text())
+        self.conn.execute("CREATE TABLE audio_transcripts(id TEXT,sha256 TEXT,language TEXT,model_selection TEXT,version INTEGER,transcription TEXT,model TEXT,backend TEXT,device TEXT)")
+        self.conn.execute("INSERT INTO contact_names(jid,other_jid) VALUES('a@lid','551100001111@s.whatsapp.net')")
         self.add('parent', text='original')
         self.add('reply', text='yes', stamp='2026-11-18 10:00:00-03:00', meta={
             'reply_to': {'id': 'parent', 'chat_jid': 'a@lid', 'sender': 'a@lid',
@@ -262,12 +265,41 @@ class MessageReaderTests(unittest.TestCase):
         self.assertEqual(len(result['messages'][0]['reactions']), 1)
         self.assertEqual(result['messages'][0]['reactions'][0]['sender_name'], 'Bob')
 
+    def test_merged_chat_search_and_cursor(self):
+        phone = "551100001111@s.whatsapp.net"
+        self.conn.execute("INSERT INTO chats VALUES (?, 'Alice',NULL)", (phone,))
+        self.conn.execute("UPDATE contact_names SET full_name='Alícia' WHERE jid='a@lid'")
+        self.add("mobile", chat=phone, stamp="2026-11-19 10:00:00-03:00", text="Orçamento")
+        self.assertEqual(self.call("search_contacts",query="ALICIA")[0]["name"],"Alícia")
+        self.assertIsNone(self.call("get_direct_chat_by_contact",sender_phone_number="1111"))
+        self.assertEqual(self.call("list_messages",chat_jid="a@lid",query="orcamento")["matched_count"],1)
+        self.assertEqual(self.call("list_messages",chat_jid="a@lid",exact_chat=True)["matched_count"],2)
+        first = self.call("list_messages",chat_jid="a@lid",limit=1,include_context=False)
+        self.assertEqual(first["messages"][0]["id"], "mobile")
+        self.add("late",stamp="2026-11-20 10:00:00-03:00")
+        second = self.call("list_messages",chat_jid="a@lid",cursor=first["next_cursor"],include_context=False)
+        self.assertEqual([m["id"] for m in second["messages"]],["parent","reply"])
+        result = self.call("search_contacts",query="unmatched",with_status=True)
+        self.assertEqual(result["result"],[])
+        self.assertIn("sync_status",result)
+
+    def test_cached_transcript_and_preview(self):
+        self.add("voice")
+        self.conn.execute("UPDATE messages SET media_type='audio',file_sha256=zeroblob(32) WHERE id='voice'")
+        self.conn.execute("INSERT INTO audio_transcripts VALUES ('t',?,'pt','auto',1,'Preço do café','tiny','cpu','cpu')", ("00"*32,))
+        self.conn.commit()
+        found=self.call("list_messages",query="preco do cafe",include_context=False)
+        self.assertEqual(found["messages"][0]["media"]["transcription"],"Preço do café")
+        preview=self.call("send_message",recipient="a@lid",message="ok",reply_to_message_id="voice",preview=True)
+        self.assertEqual(preview["state"],"preview")
+        self.assertEqual(preview["reply_to"]["message_type"],"audio")
+
     def test_chats(self):
         self.assertEqual(len(self.call('list_chats', include_last_message=False)), 2)
         self.assertEqual(self.call('get_chat', chat_jid='a@lid')['name'], 'Alice')
-        self.assertEqual(self.call('get_direct_chat_by_contact', sender_phone_number='a@')['name'], 'Alice')
+        self.assertEqual(self.call('get_direct_chat_by_contact', sender_phone_number='551100001111')['name'], 'Alice')
         self.assertEqual(len(self.call('get_contact_chats', jid='a@lid')), 1)
-        self.assertEqual(self.call('search_contacts', query='ali')[0]['phone_number'], 'a')
+        self.assertEqual(self.call('search_contacts', query='ali')[0]['phone_number'], '551100001111')
         self.assertEqual(self.call('get_last_interaction', jid='a@lid')['id'], 'reply')
         self.assertEqual(self.call('list_messages', query='absent')['messages'], [])
 

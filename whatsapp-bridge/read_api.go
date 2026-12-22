@@ -14,6 +14,10 @@ func (i invalid) Error() string { return string(i) }
 
 type readRequest struct {
 	Query         string
+	Cursor        string
+	ExactChat     bool   `json:"exact_chat"`
+	WithStatus    bool   `json:"with_status"`
+	Linked        string `json:"-"`
 	JID           string
 	Chat          string  `json:"chat_jid"`
 	Sender        string  `json:"sender_phone_number"`
@@ -34,6 +38,7 @@ type reader struct {
 	ctx          context.Context
 	tx           *sql.Tx
 	names, users map[string]string
+	linkedChat   string
 }
 
 // Only explicit projections are used. Media credentials stay in SQLite.
@@ -80,20 +85,33 @@ func (d *reader) read(op string, q readRequest) (any, error) {
 	if q.Limit < 1 || q.Limit > maxLimit || q.Page < 0 || q.Page > 1000000 {
 		return nil, invalid("Invalid limit or page")
 	}
+	if q.Chat != "" && !q.ExactChat && op == "list_messages" {
+		q.Linked = d.linkedChat
+	}
+	if q.JID != "" {
+		linked, err := d.linked(q.JID)
+		if err != nil {
+			return nil, err
+		}
+		q.Linked = linked
+	}
 	switch op {
 	case "list_messages", "get_message_context", "get_last_interaction":
 		return d.history(op, q)
 	case "search_contacts":
-		pattern := "%" + q.Query + "%"
-		return d.rows(`SELECT jid,name,substr(jid,1,instr(jid||'@','@')-1) AS phone_number FROM chats
- WHERE (name LIKE ? OR jid LIKE ?) AND jid NOT LIKE '%@g.us' ORDER BY name,jid LIMIT 50`, pattern, pattern)
+		return d.rows(`WITH candidates AS (
+ SELECT jid,name,phone_number,linked_jid,nickname,full_name,profile,business,
+ row_number() OVER (PARTITION BY coalesce(phone_number,jid) ORDER BY julianday(last_message_time) DESC,jid) AS choice
+ FROM directory WHERE (jid LIKE '%@s.whatsapp.net' OR jid LIKE '%@lid') AND
+ (instr(fold(name),?)>0 OR instr(fold(coalesce(full_name,'')),?)>0 OR instr(fold(coalesce(profile,'')),?)>0 OR instr(fold(coalesce(business,'')),?)>0 OR instr(jid,?)>0 OR (?!='' AND instr(phone_number,?)>0)))
+ SELECT jid,name,phone_number,linked_jid,nickname,full_name,profile,business FROM candidates WHERE choice=1 ORDER BY name,jid LIMIT 50`, fold(q.Query), fold(q.Query), fold(q.Query), fold(q.Query), q.Query, phoneDigits(q.Query), phoneDigits(q.Query))
 	}
-	base := `SELECT c.jid,c.name,replace(c.last_message_time,' ','T') AS last_message_time,`
+	base := `SELECT c.jid,c.name,c.linked_jid,c.phone_number,c.nickname,replace(c.last_message_time,' ','T') AS last_message_time,`
 	if q.Last {
 		base += `m.content AS last_message,m.sender AS last_sender,cast(m.is_from_me AS integer) AS last_is_from_me
- FROM chats c LEFT JOIN messages m ON m.rowid=(SELECT rowid FROM messages WHERE chat_jid=c.jid AND timestamp=c.last_message_time ORDER BY id DESC LIMIT 1) `
+ FROM directory c LEFT JOIN messages m ON m.rowid=(SELECT rowid FROM messages WHERE chat_jid=c.jid ORDER BY julianday(timestamp) DESC,id DESC LIMIT 1) `
 	} else {
-		base += `NULL AS last_message,NULL AS last_sender,NULL AS last_is_from_me FROM chats c `
+		base += `NULL AS last_message,NULL AS last_sender,NULL AS last_is_from_me FROM directory c `
 	}
 	args := []any{}
 	switch op {
@@ -106,18 +124,21 @@ func (d *reader) read(op string, q readRequest) (any, error) {
 		if q.Sender == "" {
 			return nil, invalid("Missing sender_phone_number")
 		}
-		return first(d.rows(base+"WHERE c.jid LIKE ? AND c.jid NOT LIKE '%@g.us' LIMIT 1", "%"+q.Sender+"%"))
+		number := phoneDigits(q.Sender)
+		if number == "" {
+			return nil, invalid("Expected a complete phone number")
+		}
+		return first(d.rows(base+"WHERE c.phone_number=? ORDER BY julianday(c.last_message_time) DESC,c.jid LIMIT 1", number))
 	case "get_contact_chats":
 		if q.JID == "" {
 			return nil, invalid("Missing jid")
 		}
-		base += `WHERE c.jid=? OR EXISTS (SELECT 1 FROM messages x WHERE x.chat_jid=c.jid AND x.sender IN (?,?)) `
-		args = []any{q.JID, q.JID, strings.Split(q.JID, "@")[0]}
+		base += `WHERE c.jid IN (?,?) OR EXISTS (SELECT 1 FROM messages x WHERE x.chat_jid=c.jid AND x.sender IN (?,?,?,?)) `
+		args = []any{q.JID, q.Linked, q.JID, strings.Split(q.JID, "@")[0], q.Linked, strings.Split(q.Linked, "@")[0]}
 	case "list_chats":
 		if q.Query != "" {
-			base += "WHERE c.name LIKE ? OR c.jid LIKE ? "
-			pattern := "%" + q.Query + "%"
-			args = []any{pattern, pattern}
+			base += "WHERE instr(fold(coalesce(c.name,'')),?)>0 OR instr(c.jid,?)>0 OR instr(fold(coalesce(c.full_name,'')),?)>0 OR instr(fold(coalesce(c.profile,'')),?)>0 "
+			args = []any{fold(q.Query), q.Query, fold(q.Query), fold(q.Query)}
 		}
 	}
 	order := "c.last_message_time DESC"

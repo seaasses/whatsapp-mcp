@@ -268,11 +268,11 @@ func TestRecoveryBackoffAndPairingBoundary(t *testing.T) {
 		defer manager.close()
 		app := &accounts{connections: manager}
 		config := accountConfig{id: "a", alias: "personal"}
-		for _, status := range []object{
-			{"connection": "disconnected", "needs_pairing": true},
-			{"connection": "not_loaded"},
-			{"connection": "connected", "needs_pairing": false, "offline_sync": "receiving"},
-			{"connection": "disconnected", "needs_pairing": false, "recovery_blocked": "stream replaced"},
+		for _, status := range []linkState{
+			{connection: "disconnected", needsPairing: true},
+			{connection: "not_loaded"},
+			{connection: "connected", offline: "receiving"},
+			{connection: "disconnected", blocked: "stream replaced"},
 		} {
 			if app.recoverSaved(config, status) {
 				t.Fatalf("unexpected auto-recovery: %v", status)
@@ -280,9 +280,9 @@ func TestRecoveryBackoffAndPairingBoundary(t *testing.T) {
 		}
 		for i, seconds := range []time.Duration{5, 10, 20, 40, 60, 60} {
 			status := object{"connection": "unresponsive", "needs_pairing": false}
-			app.recoverSaved(config, status)
+			app.recoverSaved(config, linkState{connection: "unresponsive"})
 			synctest.Wait()
-			app.recoverSaved(config, status)
+			app.recoverSaved(config, linkState{connection: "unresponsive"})
 			synctest.Wait()
 			app.addSyncFollowUp(config, status)
 			delay := seconds * time.Second

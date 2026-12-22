@@ -141,6 +141,16 @@ func (m *reconnectManager) request(config accountConfig, action, attemptID strin
 	backoff := 5 * time.Second
 	if attempt != nil {
 		status := attempt.snapshot(config.alias)
+		if action == "status" && attemptID != "" && attemptID != attempt.id {
+			return nil, errors.New("attempt_id does not match latest attempt")
+		}
+		if action == "status" && attemptID == "" && status["active"] != true && (status["status"] == "connected") != connected {
+			current := "disconnected"
+			if connected {
+				current = "connected"
+			}
+			return object{"account": config.alias, "status": current, "active": false, "last_attempt": status}, nil
+		}
 		if action == "status" || status["active"] == true {
 			return status, nil
 		}
@@ -218,11 +228,11 @@ var errPairingExpired = errors.New("the QR pairing window expired")
 
 // Only the service and validated MCP calls may schedule saved-session
 // recovery. "recover" is internal, outside the public tool's action enum.
-func (a *accounts) recoverSaved(config accountConfig, status object) bool {
-	if status["needs_pairing"] != false || status["logged_out"] == true || status["recovery_blocked"] != nil {
+func (a *accounts) recoverSaved(config accountConfig, status linkState) bool {
+	if status.needsPairing || status.loggedOut || status.blocked != "" {
 		return false
 	}
-	switch status["connection"] {
+	switch status.connection {
 	case "disconnected", "unresponsive", "authenticating":
 		attempt, err := a.connections.request(config, "recover", "", false)
 		return err == nil && attempt["active"] == true
@@ -232,20 +242,33 @@ func (a *accounts) recoverSaved(config accountConfig, status object) bool {
 }
 
 func (a *accounts) maintainConnections() {
+	var nextRefresh time.Time
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
 	for a.ctx.Err() == nil {
-		configs, err := a.registry.list(a.ctx)
-		if err != nil && a.ctx.Err() == nil {
-			fmt.Printf("Cannot check WhatsApp accounts: %v\n", err)
+		refresh := time.Now().After(nextRefresh)
+		if refresh {
+			nextRefresh = time.Now().Add(5 * time.Minute)
 		}
+		a.mu.RLock()
+		configs := make([]accountConfig, 0, len(a.running))
+		for id, account := range a.running {
+			configs = append(configs, accountConfig{id: id, alias: account.alias})
+		}
+		a.mu.RUnlock()
 		for _, config := range configs {
 			if account := a.account(config.id); account != nil {
-				status := account.session.Load().status()
+				session := account.session.Load()
+				status := session.health()
+				if !status.needsPairing && (session.refreshPending.Swap(false) || refresh) {
+					if err := account.store.refreshContacts(a.ctx, session.client); err != nil {
+						fmt.Printf("Contact refresh failed: %v\n", err)
+					}
+				}
 				// Allow one transient missed ping to recover on its own. Compare
 				// wall time here so time spent hibernating counts too.
-				last, ok := status["last_keepalive_observed_ok_at"].(time.Time)
-				if status["connection"] == "unresponsive" && ok && time.Since(last) < time.Minute {
+				last := status.lastOK
+				if status.connection == "unresponsive" && !last.IsZero() && time.Since(last) < time.Minute {
 					continue
 				}
 				a.recoverSaved(config, status)
@@ -263,7 +286,7 @@ func (a *accounts) maintainConnections() {
 // Give a newly authenticated socket a moment to report its offline queue.
 // Long imports remain visible to callers through sync_status.
 func (a *accounts) prepareAccount(ctx context.Context, config accountConfig, account *bridgeMCP) {
-	status := account.session.Load().status()
+	status := account.session.Load().health()
 	if !a.recoverSaved(config, status) {
 		return
 	}
@@ -277,15 +300,15 @@ func (a *accounts) prepareAccount(ctx context.Context, config accountConfig, acc
 			return
 		case <-ticker.C:
 		}
-		status = account.session.Load().status()
-		if status["connection"] == "connected" {
-			if status["offline_sync"] != "unknown" {
+		status = account.session.Load().health()
+		if status.connection == "connected" {
+			if status.offline != "unknown" {
 				return
 			}
 			continue
 		}
 		attempt, err := a.connections.request(config, "status", "", false)
-		if err != nil || attempt["active"] != true || status["needs_pairing"] == true {
+		if err != nil || attempt["active"] != true || status.needsPairing {
 			return
 		}
 	}
@@ -299,12 +322,12 @@ func (a *accounts) reconnect(ctx context.Context, config accountConfig, attempt 
 		return err
 	}
 	session := account.session.Load()
-	status := session.status()
-	if attempt.automatic && status["recovery_blocked"] != nil {
+	status := session.health()
+	if attempt.automatic && status.blocked != "" {
 		return errors.New("automatic reconnection stopped by WhatsApp")
 	}
-	if status["needs_pairing"] != true {
-		if status["connection"] == "connected" {
+	if !status.needsPairing {
+		if status.connection == "connected" {
 			return nil
 		}
 		if ctx.Err() != nil {
@@ -316,7 +339,7 @@ func (a *accounts) reconnect(ctx context.Context, config accountConfig, attempt 
 		if waitForSession(ctx, session, 15*time.Second) {
 			return nil
 		}
-		if session.status()["logged_out"] != true {
+		if !session.health().loggedOut {
 			return errors.New("the saved session did not reconnect; check the network")
 		}
 	}
@@ -361,28 +384,28 @@ func waitForSession(ctx context.Context, session *linkedSession, timeout time.Du
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
 	for {
-		status := session.status()
-		if status["logged_out"] == true || status["recovery_blocked"] != nil {
+		status := session.health()
+		if status.loggedOut || status.blocked != "" {
 			return false
 		}
-		if status["connection"] == "connected" {
+		if status.connection == "connected" {
 			return true
 		}
-		if status["connection"] == "disconnected" {
+		if status.connection == "disconnected" {
 			return false
 		}
 		select {
 		case <-ctx.Done():
 			return false
 		case <-timer.C:
-			status = session.status()
-			if status["connection"] == "authenticating" {
+			status = session.health()
+			if status.connection == "authenticating" {
 				session.transport.Lock()
 				session.client.Disconnect()
 				session.syncStatus.observe(&events.Disconnected{})
 				session.transport.Unlock()
 			}
-			return status["connection"] == "connected"
+			return status.connection == "connected"
 		case <-ticker.C:
 		}
 	}

@@ -16,8 +16,7 @@ From a checkout of this version of the project, run as your regular user.
 
 You need Linux with a systemd user session, Go as specified in
 `whatsapp-bridge/go.mod`, a C compiler for SQLite, uv, curl and iproute2
-(`ss`). uv sets up the Python environment for Whisper. Install ffmpeg if
-you want to send voice notes from files in formats other than Ogg/Opus.
+(`ss`). uv sets up the Python environment for Whisper and PyAV. PyAV prepares local recordings for voice messages, including Ogg/Opus validation.
 
 The installer builds the bridge, prepares Whisper, registers the MCP URL when
 you pass `--codex`, and enables the user service `whatsapp-mcp.service`. A fresh
@@ -136,6 +135,10 @@ use the registry. You can remove those legacy variables after upgrading.
 The original account keeps using `whatsapp-bridge/store/`. New accounts
 use `whatsapp-bridge/account-stores/<id>/`, where the ID is independent of
 the alias. Keep the registry with the account directories when making a backup.
+Message databases use SQLite WAL. For a filesystem backup stop the service
+and copy the entire store including any WAL files, registry and sessions
+before restarting it. For online database snapshots use the SQLite backup
+API for each database. A copy of the main database alone may omit writes.
 
 ## Tools
 
@@ -146,15 +149,55 @@ Read tools include list_accounts, search_contacts, list_chats, get_chat,
 get_direct_chat_by_contact, get_contact_chats, list_messages,
 get_message_context and get_last_interaction. The remaining tools are
 send_message, send_file, send_audio_message, download_media, add_account,
-rename_account and reconnect_account.
+rename_account, reconnect_account, set_contact_nickname, get_send_status and backfill_history.
+
+### Finding people and searching history
+
+Search by contact name, local nickname, profile, business or phone. Use the
+exact returned JID for actions. The local directory refreshes from WhatsApp
+at startup, on sync and periodically. Unknown phone numbers are null.
+Use set_contact_nickname with chat_jid and nickname, or pass an empty nickname
+to clear it. This changes only the selected account's local label.
+
+list_messages searches text, captions and saved transcripts while ignoring
+case and accents. Direct chats linked by the session's LID and phone map
+are searched together. Use exact_chat=true to query just the specified JID.
+Each message retains its original chat_jid. Repeat the same filters and pass
+next_cursor as cursor without page for older matches while new events arrive.
+Read tools accept wait_for_sync_seconds up to 30. Set with_status=true on
+contact and chat lookups to receive result and sync_status, even for no hits.
+
+### Quoted replies and retries
+
+Use send_message, send_file or send_audio_message with the original chat_jid
+as recipient and reply_to_chat_jid, plus reply_to_message_id. The bridge
+reconstructs a preview from stored text or media metadata. It verifies the
+original author and target before dispatch. For a preview without sending,
+supply preview=true. Reuse the returned idempotency_key for the actual send.
+
+A caller can also generate a fresh idempotency_key per intended send. Reuse
+it only for retries of that same request. Without a supplied key each new
+call is independent. Check get_send_status with the key after a timeout.
+confirmed means the server acknowledged the send or the outgoing message
+was observed locally. unknown can include an in-flight send. Never submit
+it again with a fresh key without checking. A result of not_sent indicates
+a pre-dispatch failure. Sent messages are stored immediately on confirmation.
+
+### Filling a gap
+
+Call backfill_history with chat_jid, an optional after bound and count (1–100).
+Poll the same account and chat with request_id. Progress refers to messages
+older than the request anchor within the given range. The phone may return
+no data. The backfill.sh helper accepts CHAT_JID AFTER STOP_DATE [ACCOUNT]
+and polls this account's progress. It can request up to 20 batches.
+
 
 ## Conversation context
 
 `list_messages` returns one structured JSON format. It includes `messages`, `matched_count`, `returned_count`,
 `has_more`, `next_page`, and `context_truncated`. Pages select the newest matches;
 each page is returned chronologically. Neighbor context is deduplicated and marked
-with `is_match: false`. `limit` is 1–100 matches; up to 500 messages including
-neighbors can be returned. Date filters are exclusive ISO-8601 bounds with an
+with `is_match: false`. The limit is 1–10,000 matches. Context adds neighbors up to 500 total rows. Larger match sets are preserved and omit neighbors. Date filters are exclusive ISO-8601 bounds with an
 explicit timezone. Equal timestamps use IDs for deterministic ordering only.
 
 Message reads report `sync_status` with the Whatsmeow connection and keepalive
@@ -260,7 +303,7 @@ leaves the verified file available and returns `transcription_error`. A cache
 write failure returns the text and `transcription_cache_error` without a saved ID.
 
 `list_messages` includes saved text and its ID under `media`, without starting
-Whisper or downloading audio. The idle timeout releases the model from RAM.
+Whisper or downloading audio. Long recordings are decoded in chunks of about five minutes. The idle timeout releases the model from RAM.
 Saved transcripts persist in the local history. Treat them as estimates and
 check important names, numbers and dates against the recording.
 

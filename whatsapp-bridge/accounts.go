@@ -68,17 +68,19 @@ func (config accountConfig) deviceDir() string {
 }
 
 type bridgeMCP struct {
+	alias   string // protected by accounts.mu
 	store   *MessageStore
 	session atomic.Pointer[linkedSession]
 	rest    http.Handler
 }
 
 type linkedSession struct {
-	client     *whatsmeow.Client
-	transport  sync.RWMutex
-	container  *sqlstore.Container
-	jid        types.JID
-	syncStatus *syncTracker
+	client         *whatsmeow.Client
+	transport      sync.RWMutex
+	container      *sqlstore.Container
+	jid            types.JID
+	syncStatus     *syncTracker
+	refreshPending atomic.Bool
 }
 
 func (s *linkedSession) close() {
@@ -89,14 +91,25 @@ func (s *linkedSession) close() {
 	_ = s.container.Close()
 }
 
-func (s *linkedSession) status() object {
-	var status object
-	if s.transport.TryRLock() {
-		status = s.syncStatus.snapshot(s.client.IsConnected(), s.client.IsLoggedIn())
-		s.transport.RUnlock()
-	} else {
-		status = s.syncStatus.snapshot(true, false)
+func (s *linkedSession) socketState() (bool, bool) {
+	if !s.transport.TryRLock() {
+		return true, false
 	}
+	defer s.transport.RUnlock()
+	return s.client.IsConnected(), s.client.IsLoggedIn()
+}
+
+func (s *linkedSession) health() linkState {
+	connected, authenticated := s.socketState()
+	s.syncStatus.mu.Lock()
+	defer s.syncStatus.mu.Unlock()
+	link := s.syncStatus.linkState(connected, authenticated)
+	link.needsPairing = s.jid.IsEmpty() || link.loggedOut
+	return link
+}
+
+func (s *linkedSession) status() object {
+	status := s.syncStatus.snapshot(s.socketState())
 	status["needs_pairing"] = s.jid.IsEmpty() || status["logged_out"] == true
 	return status
 }
@@ -150,7 +163,7 @@ func (a *accounts) describe(ctx context.Context) (object, error) {
 		if account := a.account(config.id); account != nil {
 			session := account.session.Load()
 			status := session.status()
-			a.recoverSaved(config, status)
+			a.recoverSaved(config, session.health())
 			entry["needs_pairing"] = status["needs_pairing"]
 			entry["sync_status"] = status
 		} else {
@@ -188,7 +201,7 @@ func (a *accounts) loadAccount(ctx context.Context, config accountConfig) (*brid
 		session.close()
 		return nil, err
 	}
-	account := &bridgeMCP{store: store}
+	account := &bridgeMCP{store: store, alias: config.alias}
 	account.session.Store(session)
 	account.rest = accountRESTHandler(account)
 	observeAccount(session, store, logger)
@@ -322,6 +335,7 @@ func observeAccount(session *linkedSession, messageStore *MessageStore, logger w
 	// Saved sessions use one retry loop shared with MCP. A second retry loop
 	// in whatsmeow could open a socket while a managed attempt is backing off.
 	client.EnableAutoReconnect = false
+	session.refreshPending.Store(true)
 	client.AddEventHandler(func(event any) {
 		switch event := event.(type) {
 		case *events.Message:
@@ -336,18 +350,23 @@ func observeAccount(session *linkedSession, messageStore *MessageStore, logger w
 			if err != nil {
 				logger.Warnf("Failed to store message: %v", err)
 			}
-			status.messageProcessed(err)
+			status.messageProcessed(messageKey{event.Info.Chat.String(), event.Info.ID}, err)
 		case *events.HistorySync:
 			status.startHistoryBatch(event.Notification)
-			hadStorageError := handleHistorySync(client, messageStore, event, logger)
+			hadStorageError := ingestHistory(client, messageStore, event, logger, status)
 			status.finishHistoryBatch(event.Data, hadStorageError)
+			session.refreshPending.Store(true)
 		case *events.Connected:
+			session.refreshPending.Store(true)
 			status.observe(event)
 			logger.Infof("Connected to WhatsApp")
 		case *events.LoggedOut:
 			status.observe(event)
 			logger.Warnf("Device logged out; pair this account again")
-		case events.PermanentDisconnect, *events.Disconnected, *events.OfflineSyncPreview, *events.OfflineSyncCompleted,
+		case *events.OfflineSyncCompleted:
+			session.refreshPending.Store(true)
+			status.observe(event)
+		case events.PermanentDisconnect, *events.Disconnected, *events.OfflineSyncPreview,
 			*events.KeepAliveTimeout, *events.KeepAliveRestored:
 			status.observe(event)
 		}

@@ -101,8 +101,13 @@ func (s *MessageStore) transcribe(ctx context.Context, key transcriptKey, path s
 	// the account lock before submitting work to the serial Whisper worker.
 	t, err := key.lookup(ctx, s.db)
 	if errors.Is(err, sql.ErrNoRows) {
-		s.transcriptMu.Lock()
-		defer s.transcriptMu.Unlock()
+		select {
+		case s.transcriptQueue <- struct{}{}:
+			defer func() { <-s.transcriptQueue }()
+		case <-ctx.Done():
+			result["transcription_error"] = ctx.Err().Error()
+			return
+		}
 		t, err = key.lookup(ctx, s.db)
 	}
 	if err == nil {
