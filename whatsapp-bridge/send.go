@@ -121,7 +121,7 @@ func (b *bridgeMCP) send(ctx context.Context, req SendMessageRequest) (object, e
 	own := session.jid
 	if session.client != nil && session.client.Store != nil && strings.HasSuffix(req.Recipient, "@lid") {
 		if lid := session.client.Store.GetLID(); !lid.IsEmpty() {
-			own = lid
+			own = lid.ToNonAD()
 		}
 	}
 	var transport sendClient = session.client

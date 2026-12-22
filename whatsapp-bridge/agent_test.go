@@ -6,6 +6,7 @@ import (
 	"errors"
 	"go.mau.fi/whatsmeow"
 	waProto "go.mau.fi/whatsmeow/binary/proto"
+	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
 	"google.golang.org/protobuf/proto"
@@ -218,5 +219,25 @@ func TestSameSecondReadBoundary(t *testing.T) {
 	var pending int
 	if err := s.db.QueryRow("SELECT observed_unread FROM inbox WHERE jid='chat@g.us'").Scan(&pending); err != nil || pending != 1 {
 		t.Fatal(err, pending)
+	}
+}
+
+func TestMentionUsesAccountRatherThanDeviceAddress(t *testing.T) {
+	s := contextStore(t)
+	b := fakeAccount(s)
+	lid := types.NewJID("777", types.HiddenUserServer)
+	lid.Device = 42
+	b.session.Load().client = &whatsmeow.Client{Store: &store.Device{LID: lid}}
+	msg := &waProto.Message{ExtendedTextMessage: &waProto.ExtendedTextMessage{Text: proto.String("@777"), ContextInfo: &waProto.ContextInfo{MentionedJID: []string{"777@lid"}}}}
+	if err := s.StoreIncoming("m", "chat@g.us", "123@lid", time.Unix(300, 0), false, msg); err != nil {
+		t.Fatal(err)
+	}
+	res := readTool(t, b, "list_messages", `{"filter":"mentions"}`)
+	if res["matched_count"] != 1 {
+		t.Fatal(res)
+	}
+	inbox := readTool(t, b, "list_chats", `{"filter":"mentions","with_status":true}`)
+	if len(inbox["result"].([]object)) != 1 || inbox["sync_status"].(object)["unread_baselines_unknown"] != 1 {
+		t.Fatal(inbox)
 	}
 }
