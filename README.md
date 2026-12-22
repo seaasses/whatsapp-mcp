@@ -6,6 +6,13 @@ All clients use the same process. The REST routes for send, download, groups
 and backfill remain available on loopback. Clients need no database access.
 File arguments and returned download paths refer to the bridge machine.
 
+**Installing with an agent?** Start with [AGENTS.md](AGENTS.md). Claude Code
+loads the same instructions through [CLAUDE.md](CLAUDE.md).
+
+Choose [Linux](#install-on-linux) or [macOS](#install-on-macos), then
+[register the HTTP client](#connect-an-mcp-client) and
+[verify the installation](#verify-the-installation).
+
 ## Install on Linux
 
 **For installation agents (Codex, Claude Code and others)** — The standard
@@ -18,8 +25,7 @@ MCP client. If the user explicitly wants login-only startup, skip lingering.
 Use a regular Linux user with a systemd user session. Install Git, Go 1.26
 or newer, a C compiler for SQLite, uv, curl and iproute2 (for `ss`). The
 installer uses uv to prepare Python 3.11 and the locked Whisper and PyAV
-dependencies. For macOS or systems without systemd, see
-[Run in a terminal](#run-in-a-terminal).
+dependencies. For macOS, follow [Install on macOS](#install-on-macos).
 
 Clone this private repository with your GitHub credentials if needed.
 
@@ -62,29 +68,8 @@ The checkout and user data must be accessible before login.
 
 ### 3. Register and verify the MCP client
 
-The bridge serves **Streamable HTTP** at `http://127.0.0.1:8080/mcp`.
-All clients on this machine share the same running service.
-
-**Claude Code** — Check `claude mcp get whatsapp`. If the entry is missing,
-register it at user scope so it is available across projects.
-
-```sh
-claude mcp add --transport http --scope user whatsapp http://127.0.0.1:8080/mcp
-claude mcp get whatsapp
-```
-
-If the entry already points to this HTTP endpoint, reuse it. If it points
-to an older stdio setup, replace that registration in its original scope
-with the HTTP endpoint.
-
-**Codex** — After `./install.sh --codex`, verify the endpoint with
-`codex mcp get whatsapp`. For manual configuration, see
-[Connect an MCP client](#connect-an-mcp-client).
-
-Reopen the client session and call `list_accounts`. A fresh installation
-returns an empty list. Follow [Manage WhatsApp accounts](#manage-whatsapp-accounts)
-to register an alias and pair the phone. Databases, pairing sessions and media
-caches are generated locally.
+Complete [client registration](#connect-an-mcp-client) and the
+[installation checks](#verify-the-installation) below.
 
 ### Manage the Linux service
 
@@ -103,10 +88,149 @@ systemctl --user disable --now whatsapp-mcp.service
 The last command stops the bridge and disables startup. Your local session and
 history are retained. While running, the bridge reconnects saved sessions automatically.
 
+## Install on macOS
+
+Use this manual path on macOS. `install.sh` targets Linux with systemd.
+The macOS instructions below are designed for a Mac with local admin access.
+CI currently tests Ubuntu. Verify the installation on the target Mac.
+
+### 1. Prepare the Mac
+
+Run as the Mac user who will own the WhatsApp data. Check `sw_vers -productVersion`,
+`uname -m`, `xcode-select -p`, `go version` and `uv --version`. Install
+Apple's Command Line Tools (`xcode-select --install` if needed), Git, Go 1.26+
+and uv. Use a native arm64 shell and toolchain on Apple Silicon.
+
+The current Python 3.11 lock targets **Apple Silicon with macOS 15+** for
+the full MLX audio stack. It pins an arm64 MLX wheel requiring macOS 15+
+and lacks a macOS Intel wheel for the pinned ONNX Runtime. On Intel or an
+older macOS, test dependency resolution first. If it fails, a Go-only build
+can still serve text and history. Report audio as unavailable and preserve
+the lockfile. See [Whisper settings](#local-whisper-on-audio-download-linux-and-macos).
+
+Use one persistent checkout accessible at startup, for example
+`~/Developer/whatsapp-mcp`. Avoid temporary folders, cloud-only storage,
+and folders requiring an interactive macOS privacy prompt. Reuse an existing
+installation at its original path. For a fresh install with repository access:
+
+```sh
+mkdir -p "$HOME/Developer"
+git clone https://github.com/seaasses/whatsapp-mcp.git "$HOME/Developer/whatsapp-mcp"
+cd "$HOME/Developer/whatsapp-mcp"
+```
+
+From the repository root, check for an existing listener and launchd job.
+If the same bridge is running, reuse it. Resolve an unrelated port conflict
+before proceeding. An empty listener list and a missing job are expected on
+a new machine.
+
+```sh
+lsof -nP -iTCP:8080 -sTCP:LISTEN
+sudo launchctl print system/com.seaasses.whatsapp-mcp
+```
+
+### 2. Build and test
+
+Use the repository root as the current directory. Run the
+[validation suite](#validation-suite) before enabling the service. Build
+the release binary as the regular user. Staging the binary keeps an old
+one usable if the build fails.
+
+```sh
+uv --directory whisper-worker sync --locked
+if CGO_ENABLED=1 go -C whatsapp-bridge build -o whatsapp-bridge-bin.new .; then
+  mv -f whatsapp-bridge/whatsapp-bridge-bin.new whatsapp-bridge/whatsapp-bridge-bin
+else
+  echo 'Build failed. Stop here and fix the build before installing.' >&2
+  false
+fi
+```
+
+### 3. Configure startup before login
+
+Use a system **LaunchDaemon** for boot startup. Set `UserName` to the
+regular user who owns the checkout. A per-user LaunchAgent starts at login
+and is suitable only when login-only startup is requested. FileVault can
+require someone to unlock the startup volume before macOS and its services
+can start. Startup also requires local access to the checkout and data.
+[Apple launchd guide](https://developer.apple.com/library/archive/documentation/MacOSX/Conceptual/BPSystemStartup/Chapters/CreatingLaunchdJobs.html)
+· [FileVault startup volume encryption](https://support.apple.com/guide/security/volume-encryption-with-filevault-sec4c6dc1b6e/1/web/1)
+
+Generate the plist from the checkout root **without sudo**. This resolves
+absolute paths, including spaces, and creates a private log directory.
+The working directory locates the SQLite stores and the sibling audio worker.
+Use the same terminal for the following commands.
+
+```sh
+label=com.seaasses.whatsapp-mcp
+plist="/Library/LaunchDaemons/$label.plist"
+staging_dir="$(mktemp -d)"
+uv run --no-project --python 3.11 python - "$staging_dir/$label.plist" <<'PY'
+import os
+import pathlib
+import plistlib
+import pwd
+import sys
+
+owner = pwd.getpwuid(os.getuid())
+if owner.pw_uid == 0:
+    raise SystemExit("Run this generator as the intended Mac user")
+bridge = pathlib.Path.cwd().resolve() / "whatsapp-bridge"
+binary = bridge / "whatsapp-bridge-bin"
+if not binary.is_file() or not os.access(binary, os.X_OK):
+    raise SystemExit("Build the bridge first from the repository root")
+logs = pathlib.Path(owner.pw_dir) / "Library" / "Logs" / "whatsapp-mcp"
+logs.mkdir(mode=0o700, parents=True, exist_ok=True)
+job = {
+    "Label": "com.seaasses.whatsapp-mcp",
+    "UserName": owner.pw_name,
+    "WorkingDirectory": str(bridge),
+    "ProgramArguments": [str(binary), "--require-paired"],
+    "RunAtLoad": True,
+    "KeepAlive": True,
+    "ThrottleInterval": 10,
+    "Umask": 0o077,
+    "StandardOutPath": str(logs / "bridge.log"),
+    "StandardErrorPath": str(logs / "bridge.err"),
+}
+with open(sys.argv[1], "xb") as stream:
+    plistlib.dump(job, stream)
+PY
+plutil -lint "$staging_dir/$label.plist"
+```
+
+Continue only after lint succeeds. Inspect any existing plist with
+`sudo plutil -p "$plist"`. Confirm its owner account, program and working
+directory match this installation. If updating that running job, unload it
+first with `sudo launchctl bootout "system/$label"`. On a fresh installation
+skip the unload step. Use administrator privileges only for service management.
+
+```sh
+sudo install -o root -g wheel -m 0644 "$staging_dir/$label.plist" "$plist"
+sudo launchctl enable "system/$label"
+sudo launchctl bootstrap system "$plist"
+sudo launchctl print "system/$label"
+```
+
+Look for `state = running`, a live PID and the expected executable. Check
+`~/Library/Logs/whatsapp-mcp/bridge.err` and `bridge.log` if it exits.
+After a successful bootstrap, remove the temporary copy with
+`rm "$staging_dir/$label.plist"` followed by `rmdir "$staging_dir"`.
+For a restart of this job use `sudo launchctl kickstart -k "system/$label"`.
+For plist changes repeat the lint, unload, install and bootstrap sequence.
+Keep only one process per store.
+
+### 4. Register the client and pair
+
+Follow [Connect an MCP client](#connect-an-mcp-client) and
+[Verify the installation](#verify-the-installation). Use MCP pairing while
+the daemon is running. The user scans the QR on their phone.
+
 ## Run in a terminal
 
-This also works on macOS with Go, a C compiler and uv. Build and launch the
-bridge, then register a profile and pair it using the steps below.
+For manual foreground use, build and launch the bridge from the checkout
+root. Use the platform prerequisites above. Stop any managed instance first.
+This process exits when you close the terminal.
 
 ```sh
 uv --directory whisper-worker sync --locked
@@ -120,10 +244,34 @@ found. Run one instance per store. The API is available during initial connectio
 
 ## Connect an MCP client
 
-The installer option `--codex` adds the local MCP URL if needed. To configure
-it manually in `~/.codex/config.toml`, replace the former `command`/`args` entry
-with the following. The longer timeout gives Whisper time to download weights
-on the first request.
+Register `whatsapp` as a **Streamable HTTP** server at
+`http://127.0.0.1:8080/mcp` on the bridge machine. Use the CLI of each
+requested client as the regular user. Check the existing entry first and
+reuse it when the URL and transport match. For a legacy stdio registration,
+replace just that entry in its original scope.
+
+### Claude Code
+
+Inspect with `claude mcp get whatsapp`. For a new entry, register at user
+scope so the connection is available across projects.
+
+```sh
+claude mcp add --transport http --scope user whatsapp http://127.0.0.1:8080/mcp
+claude mcp get whatsapp
+```
+
+### Codex
+
+Check `codex mcp get whatsapp` first. On Linux, `./install.sh --codex`
+handles registration. On macOS or when the entry is missing, run:
+
+```sh
+codex mcp add whatsapp --url http://127.0.0.1:8080/mcp
+codex mcp get whatsapp
+```
+
+Alternatively, use the following entry in `~/.codex/config.toml`. The longer
+timeout gives Whisper time to download weights on the first request.
 
 ```toml
 [mcp_servers.whatsapp]
@@ -131,10 +279,100 @@ url = "http://127.0.0.1:8080/mcp"
 tool_timeout_sec = 900
 ```
 
-Reopen existing Codex sessions to load the new connection. Other MCP clients
+Reopen existing client sessions to load the new connection. Other MCP clients
 can use the same Streamable HTTP URL. The service can read private messages and
 send as the connected account. It listens on loopback. Keep the port local and
 the store private.
+
+## Verify the installation
+
+From the repository root, check the actual MCP transport and tool registry.
+The probe uses Python's standard library via uv. It prints counts and
+connection states only. It does not pair a phone, send messages, mark a
+chat read or change WhatsApp settings.
+
+```sh
+uv run --no-project --python 3.11 python - <<'PY'
+import json
+from urllib.request import ProxyHandler, Request, build_opener
+
+url = "http://127.0.0.1:8080/mcp"
+client = build_opener(ProxyHandler({}))
+
+def rpc(request_id, method, params):
+    body = {"jsonrpc": "2.0", "id": request_id, "method": method, "params": params}
+    headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
+    req = Request(url, data=json.dumps(body).encode(), headers=headers)
+    with client.open(req, timeout=15) as response:
+        envelope = json.load(response)
+    if "error" in envelope or envelope.get("result", {}).get("isError"):
+        raise SystemExit(f"MCP failed at {method}")
+    return envelope["result"]
+
+info = rpc(1, "initialize", {
+    "protocolVersion": "2025-06-18", "capabilities": {},
+    "clientInfo": {"name": "install-check", "version": "1"},
+})
+if info["serverInfo"]["name"] != "whatsapp":
+    raise SystemExit("Unexpected server on port 8080")
+tools = rpc(2, "tools/list", {})["tools"]
+actual = {t["name"] for t in tools}
+with open("whatsapp-bridge/tools.json", encoding="utf-8") as stream:
+    expected = {t["name"] for t in json.load(stream)}
+if actual != expected:
+    raise SystemExit("Tool list differs from checkout. Check the running binary and rebuild.")
+result = rpc(3, "tools/call", {"name": "list_accounts", "arguments": {}})
+accounts = result["structuredContent"]["accounts"]
+print("HTTP OK", len(actual), "tools,", len(accounts), "accounts")
+for entry in accounts:
+    status = entry["sync_status"]
+    print(status["connection"], status.get("sync_state"), status.get("offline_sync"))
+PY
+```
+
+1. Expect `HTTP OK` and a matching tool set. Zero accounts is a valid fresh
+   start. A configured URL alone does not verify the connection.
+2. From **each requested client**, call `list_accounts`. If discovery is
+   stale, reopen the session and compare the tool names with the probe.
+3. For a new account, follow [Manage WhatsApp accounts](#manage-whatsapp-accounts).
+   Once paired, check `connection=connected`, `needs_pairing=false` and
+   `sync_status`. Report pending delivery, unconfirmed imports and storage
+   errors separately. If the client has yet to reload, the HTTP check still
+   verifies the service.
+4. On a fresh setup, restart the service once using the platform commands
+   above. Repeat the probe and verify the same account reconnects without a
+   new QR. A restart verifies recovery. Confirm pre-login startup only after
+   observing an actual boot. Avoid rebooting the user's computer as a test.
+
+### Troubleshooting
+
+| Symptom | What to check |
+| --- | --- |
+| Port 8080 already in use | Identify the listener with `ss -ltnp` on Linux or `lsof -nP -iTCP:8080 -sTCP:LISTEN` on macOS. Reuse an existing matching service. |
+| The service keeps restarting | Check logs, working directory, owner, executable permissions, SQLite write access and whether the checkout is available before login. |
+| MCP works in the probe only | Check client scope, the exact URL including `/mcp`, old stdio registrations and cached schemas. The client must reach the bridge's loopback interface. |
+| Empty account list after an upgrade | Verify the service uses the original checkout and registry before registering a new alias. |
+| QR pairing required | Check the selected alias and current pairing attempt. A linked phone is required for live WhatsApp access. |
+| Whisper or voice conversion fails | Check the service user's access to `whisper-worker/.venv/bin/python`, Python architecture, wheel availability, disk space and first-use model downloads. |
+
+## Validation suite
+
+Run from the checkout root with the Go toolchain, a C compiler and uv.
+Use the locked environment for the Python integration and audio tests.
+The integration suite starts its own local test server with temporary data.
+
+```sh
+bash -n install.sh
+bash -n whatsapp-bridge/backfill.sh
+go -C whatsapp-bridge mod verify
+CGO_ENABLED=1 go -C whatsapp-bridge test -race -count=1 ./...
+go -C whatsapp-bridge vet ./...
+uv run --no-project --python 3.11 python whatsapp-bridge/test_history.py
+uv --directory whisper-worker run --locked python -m unittest discover -v
+```
+
+A successful suite covers simulated operations. Live QR pairing, real model
+inference, actual WhatsApp delivery and boot behavior require separate evidence.
 
 ## Manage WhatsApp accounts
 
@@ -176,7 +414,7 @@ be retried. Linking completes without a bridge restart. An existing account
 can only re-pair to its recorded WhatsApp number. New sessions are paired in
 a separate directory and activated only after the number is verified.
 
-For terminal pairing, stop the Linux service first, then run this from the checkout.
+For terminal pairing on Linux, stop the service first. Run this from the checkout after registering the alias. On macOS, prefer MCP pairing with the daemon running.
 
 ```sh
 systemctl --user stop whatsapp-mcp.service
@@ -338,17 +576,6 @@ unknown, not absent. Re-synced payloads can enrich old messages, but metadata th
 WhatsApp no longer supplies cannot be reconstructed. Receipts, message changes, reactions and poll votes depend on events observed by this device. The local store is
 not a guarantee of complete WhatsApp history. No raw protocol payloads, media keys
 or thumbnails are exposed through the message reader.
-
-Validation:
-
-```sh
-cd whatsapp-bridge
-go test ./...
-go vet ./...
-python3 test_history.py
-cd ../whisper-worker
-uv run python -m unittest discover -v
-```
 
 ## Local Whisper on audio download (Linux and macOS)
 
