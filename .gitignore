@@ -1,4 +1,14 @@
+# Local data, SQLite sidecars and per-machine settings
 *.db
+*.db-*
+*.sqlite
+*.sqlite3
+*.sqlite-*
+*.sqlite3-*
+.env
+.env.*
+!.env.example
+bridge.env
 claude_desktop_config.json
 whatsapp.log
 

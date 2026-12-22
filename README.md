@@ -8,21 +8,32 @@ File arguments and returned download paths refer to the bridge machine.
 
 ## Install on Linux
 
-From a checkout of this version of the project, run as your regular user.
+Use a regular Linux user with a systemd user session. Install Git, Go 1.26
+or newer, a C compiler for SQLite, uv, curl and iproute2 (for `ss`).
+The optional `--codex` flag requires the Codex CLI. The installer uses uv
+to prepare Python 3.11 and the locked Whisper and PyAV dependencies.
+
+With read access to this private repository, clone it using your own GitHub
+credentials and run the installer from the repository root.
 
 ```sh
+git clone https://github.com/seaasses/whatsapp-mcp.git
+cd whatsapp-mcp
 ./install.sh --codex
 ```
 
-You need Linux with a systemd user session, Go as specified in
-`whatsapp-bridge/go.mod`, a C compiler for SQLite, uv, curl and iproute2
-(`ss`). uv sets up the Python environment for Whisper and PyAV. PyAV prepares local recordings for voice messages, including Ogg/Opus validation.
+For a different MCP client, run `./install.sh` without the flag and configure
+the client to connect to `http://127.0.0.1:8080/mcp`. To build and run
+without systemd, see [Run in a terminal](#run-in-a-terminal).
 
 The installer builds the bridge, prepares Whisper, registers the MCP URL when
-you pass `--codex`, and enables the user service `whatsapp-mcp.service`. A fresh
-installation starts without accounts. Choose a name, ask the MCP client to
-add the account, then open the local QR link it gives you. Existing registries
-and linked sessions are reused.
+you pass `--codex`, and enables the user service `whatsapp-mcp.service`.
+Existing registries and linked sessions are reused.
+
+After restarting your MCP client, call `list_accounts`. On a fresh checkout
+the accounts list is empty. To link your own phone, use [Manage WhatsApp
+accounts](#manage-whatsapp-accounts). All databases, pairing sessions and
+media caches are generated locally on your machine.
 
 The service starts at login and retries after failures, including when the
 network is briefly unavailable at startup. For a machine that should start
@@ -34,8 +45,8 @@ loginctl enable-linger "$USER"
 ```
 
 Keep the checkout at its original path and run the installer again to rebuild
-after updating. The service stores its state in the checkout's
-`whatsapp-bridge/store/` directory for the primary number. It can take over the old transient
+after updating. New accounts live under `whatsapp-bridge/account-stores/`. An existing
+legacy account can also use `whatsapp-bridge/store/`. It can take over the old transient
 `whatsapp-bridge.service` when it uses the same checkout.
 
 ```sh
