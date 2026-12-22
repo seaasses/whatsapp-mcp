@@ -113,12 +113,13 @@ type reconnectManager struct {
 	mu  sync.Mutex
 	wg  sync.WaitGroup
 
-	attempts map[string]*reconnectAttempt // keyed by account ID, never by alias
-	closed   bool
+	unlinking map[string]bool
+	attempts  map[string]*reconnectAttempt // keyed by account ID, never by alias
+	closed    bool
 }
 
 func newReconnectManager(ctx context.Context, run func(context.Context, accountConfig, *reconnectAttempt) error) *reconnectManager {
-	return &reconnectManager{ctx: ctx, run: run, attempts: map[string]*reconnectAttempt{}}
+	return &reconnectManager{ctx: ctx, run: run, attempts: map[string]*reconnectAttempt{}, unlinking: make(map[string]bool)}
 }
 
 func (m *reconnectManager) request(config accountConfig, action, attemptID string, connected bool) (object, error) {
@@ -126,6 +127,9 @@ func (m *reconnectManager) request(config accountConfig, action, attemptID strin
 	defer m.mu.Unlock()
 	if m.closed || m.ctx.Err() != nil {
 		return nil, errors.New("bridge is shutting down")
+	}
+	if m.unlinking[config.id] {
+		return nil, errors.New("account is being unlinked")
 	}
 	attempt := m.attempts[config.id]
 	if action == "cancel" {

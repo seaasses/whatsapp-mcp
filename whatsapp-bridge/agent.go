@@ -39,7 +39,7 @@ func permissions(id string) (delegation, error) {
 func (d delegation) authorize(tool string, params object) error {
 	scope := "read"
 	switch tool {
-	case "group_action", "channel_action", "rename_account", "reconnect_account", "add_account":
+	case "group_action", "channel_action", "rename_account", "reconnect_account", "disconnect_account", "add_account":
 		scope = "admin"
 	case "account_action":
 		scope = "privacy"

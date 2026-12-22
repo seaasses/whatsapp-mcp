@@ -77,6 +77,25 @@
     }
   },
   {
+    "name": "disconnect_account",
+    "description": "Unlink this bridge's device from WhatsApp for the selected account. Only when explicitly requested. Local history and the account alias are retained. Signing in again requires pairing. Use preview=true to inspect the target first.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "account": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Account alias. Required with multiple accounts."
+        },
+        "preview": {
+          "type": "boolean",
+          "description": "Check the selected account without logging out."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
     "name": "search_contacts",
     "description": "Search direct chats by local nickname, address book, profile name, business, JID or phone. A LID is not a phone number. Return candidates for ambiguous names.",
     "inputSchema": {

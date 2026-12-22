@@ -345,6 +345,15 @@ class MessageReaderTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.call("send_message",recipient="a@lid",message="hey",preview=True,if_unchanged_since="wrong:1")
 
+    def test_disconnect_unpaired_is_idempotent(self):
+        before = self.call("list_messages")
+        preview = self.call("disconnect_account", preview=True)
+        self.assertEqual(preview["status"], "preview")
+        for _ in range(2):
+            result = self.call("disconnect_account", account="default")
+            self.assertEqual(result["status"], "not_paired")
+        self.assertEqual(self.call("list_messages")["messages"], before["messages"])
+
     def test_chats(self):
         self.assertEqual(len(self.call('list_chats', include_last_message=False)), 2)
         self.assertEqual(self.call('get_chat', chat_jid='a@lid')['name'], 'Alice')

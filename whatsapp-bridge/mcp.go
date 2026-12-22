@@ -20,7 +20,7 @@ var toolSpecs []byte
 
 const mcpInstructions = `Use list_accounts to identify the right account. With multiple accounts, pass the requested alias on every tool call, including follow-up media downloads. Ask when the intended account is unclear. For add_account, ask the user to choose an alias if they have not given one. Only rename when asked.
 
-Saved WhatsApp sessions reconnect automatically. Do not ask whether to reconnect for network failures, timeouts or synchronization. For message reads, check sync_status. If offline, reconnecting or still synchronizing, share useful local results with the newest local date when available and explain the pending work. Recheck the original read if recency matters. If recovery_blocked is present, explain the reported issue. Only ask to pair when next_action.type is ask_to_reconnect and reason is pairing_required. A new pairing requires scanning a QR code. Start reconnect_account for pairing only on user approval or explicit request. For an active attempt check its status, provide any requested QR link, then repeat the read. A connected socket can still have pending messages. Offline delivery is a separate stream from history restored by the phone. Never describe offline_sync=delivered, even with zero events or zero active batches, as the end of history synchronization. When sync_state is in_progress, tell the user what is still running and recheck if the request needs the latest messages. When sync_state is unconfirmed, report only the latest message visible locally and say that history import has not been confirmed. With observed_import_complete, only say the observed full-history stream finished importing; overall chat coverage is still unverified. If recent storage errors are reported, the local result may be incomplete. If a read has no sync_status, check list_accounts before reporting recency. Seeing old local messages does not establish whether a chat was quiet or data is still missing.
+Use disconnect_account only when explicitly asked to unlink this bridge. After an intentional logout, wait for an explicit request to pair again. Saved WhatsApp sessions reconnect automatically. Do not ask whether to reconnect for network failures, timeouts or synchronization. For message reads, check sync_status. If offline, reconnecting or still synchronizing, share useful local results with the newest local date when available and explain the pending work. Recheck the original read if recency matters. If recovery_blocked is present, explain the reported issue. Only ask to pair when next_action.type is ask_to_reconnect and reason is pairing_required. A new pairing requires scanning a QR code. Start reconnect_account for pairing only on user approval or explicit request. For an active attempt check its status, provide any requested QR link, then repeat the read. A connected socket can still have pending messages. Offline delivery is a separate stream from history restored by the phone. Never describe offline_sync=delivered, even with zero events or zero active batches, as the end of history synchronization. When sync_state is in_progress, tell the user what is still running and recheck if the request needs the latest messages. When sync_state is unconfirmed, report only the latest message visible locally and say that history import has not been confirmed. With observed_import_complete, only say the observed full-history stream finished importing; overall chat coverage is still unverified. If recent storage errors are reported, the local result may be incomplete. If a read has no sync_status, check list_accounts before reporting recency. Seeing old local messages does not establish whether a chat was quiet or data is still missing.
 
 For general requests for messages, chat history or summaries, omit media_type and is_from_me. Include text, all media and both directions by default. Set only the filters the user requests. For example, "my last three voice notes to Alex" uses Alex's chat_jid, media_type="audio", is_from_me=true, limit=3 and include_context=false.
 
@@ -87,6 +87,21 @@ func mcpHandler(configured *accounts) http.Handler {
 						"pair_command":  "./whatsapp-bridge-bin --pair --account " + config.alias,
 						"next_step":     "Call reconnect_account for this alias to get a QR link. The terminal pairing command is also available.",
 					}
+				}
+			case "disconnect_account":
+				config, lookupErr := configured.lookup(ctx, alias)
+				if lookupErr != nil {
+					err = lookupErr
+					break
+				}
+				rules, policyErr := permissions(config.id)
+				if policyErr != nil {
+					err = policyErr
+					break
+				}
+				if err = rules.authorize(spec.Name, params); err == nil {
+					preview, _ := params["preview"].(bool)
+					result, err = configured.disconnectAccount(ctx, config, preview)
 				}
 			case "reconnect_account":
 				var config accountConfig

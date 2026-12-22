@@ -108,6 +108,15 @@ For example, rename `default` to `pessoal`. The new alias works immediately.
 The old alias stops resolving. The account ID, paired device, history and
 downloaded files stay in place.
 
+### Disconnect a linked account
+
+Call `disconnect_account` with the intended alias to unlink this bridge
+from WhatsApp. Use `preview=true` to inspect the target first. This requires
+account-wide admin access, and a linked device needs a working connection
+for WhatsApp to confirm logout. The alias, owner binding and local message
+history remain available. To use this account again, explicitly request a
+new QR pairing with `reconnect_account`.
+
 ### Reconnect or pair through MCP
 
 Call `reconnect_account` with the intended `account` alias. It uses the saved
@@ -156,7 +165,7 @@ API for each database. A copy of the main database alone may omit writes.
 The Go binary embeds tool names, descriptions and input schemas from
 `whatsapp-bridge/tools.json`. Clients discover them over the local HTTP
 connection by calling the MCP method `tools/list`.
-The MCP exposes 44 tools. Reopen clients that cache schemas after updates.
+The MCP exposes 45 tools. Reopen clients that cache schemas after updates.
 
 ### Agent workflows
 
