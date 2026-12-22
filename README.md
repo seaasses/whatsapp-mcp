@@ -8,41 +8,85 @@ File arguments and returned download paths refer to the bridge machine.
 
 ## Install on Linux
 
-Use a regular Linux user with a systemd user session. Install Git, Go 1.26
-or newer, a C compiler for SQLite, uv, curl and iproute2 (for `ss`).
-The optional `--codex` flag requires the Codex CLI. The installer uses uv
-to prepare Python 3.11 and the locked Whisper and PyAV dependencies.
+**For installation agents (Codex, Claude Code and others)** — The standard
+Linux setup starts the bridge at boot, before the first login. Complete the
+three steps below, including the boot checks and registration in the requested
+MCP client. If the user explicitly wants login-only startup, skip lingering.
 
-With read access to this private repository, clone it using your own GitHub
-credentials and run the installer from the repository root.
+### 1. Install the bridge once
+
+Use a regular Linux user with a systemd user session. Install Git, Go 1.26
+or newer, a C compiler for SQLite, uv, curl and iproute2 (for `ss`). The
+installer uses uv to prepare Python 3.11 and the locked Whisper and PyAV
+dependencies. For macOS or systems without systemd, see
+[Run in a terminal](#run-in-a-terminal).
+
+Clone this private repository with your GitHub credentials if needed.
 
 ```sh
 git clone https://github.com/seaasses/whatsapp-mcp.git
 cd whatsapp-mcp
-./install.sh --codex
 ```
 
-For a different MCP client, run `./install.sh` without the flag and configure
-the client to connect to `http://127.0.0.1:8080/mcp`. To build and run
-without systemd, see [Run in a terminal](#run-in-a-terminal).
+Choose one installer command from the repository root.
 
-The installer builds the bridge, prepares Whisper, registers the MCP URL when
-you pass `--codex`, and enables the user service `whatsapp-mcp.service`.
-Existing registries and linked sessions are reused.
+| Client | Command | Registration |
+| --- | --- | --- |
+| Codex | `./install.sh --codex` | The installer registers the URL through the Codex CLI. |
+| Claude Code | `./install.sh` | Register the HTTP endpoint in step 3. |
+| Both | `./install.sh --codex` | Also register Claude Code in step 3. |
+| Other MCP client | `./install.sh` | Configure the Streamable HTTP endpoint in step 3. |
 
-After restarting your MCP client, call `list_accounts`. On a fresh checkout
-the accounts list is empty. To link your own phone, use [Manage WhatsApp
-accounts](#manage-whatsapp-accounts). All databases, pairing sessions and
-media caches are generated locally on your machine.
+The installer builds the bridge, prepares Whisper, starts and enables
+`whatsapp-mcp.service`, and reuses existing registries and linked sessions.
 
-The service starts at login and retries after failures, including when the
-network is briefly unavailable at startup. For a machine that should start
-the bridge at boot **before you log in**, enable lingering for your account.
-This also keeps the account's systemd user manager active after logout.
+### 2. Enable and verify startup before login
+
+**Required for the standard always-on installation.** The installer enables
+a systemd user service. With lingering disabled, it normally starts at login.
+Run these commands as the user who owns the service. Lingering starts that
+user's systemd manager at boot and keeps it running after logout. This
+applies to all services managed by that user's systemd instance.
 
 ```sh
 loginctl enable-linger "$USER"
+loginctl show-user "$USER" -p Linger
+systemctl --user is-enabled whatsapp-mcp.service
+systemctl --user is-active whatsapp-mcp.service
 ```
+
+Verify `Linger=yes`, `enabled` and `active`. If the system requires
+administrator authorization, report the pending step and the exact command.
+A service that is running right now can still be missing boot startup.
+The checkout and user data must be accessible before login.
+
+### 3. Register and verify the MCP client
+
+The bridge serves **Streamable HTTP** at `http://127.0.0.1:8080/mcp`.
+All clients on this machine share the same running service.
+
+**Claude Code** — Check `claude mcp get whatsapp`. If the entry is missing,
+register it at user scope so it is available across projects.
+
+```sh
+claude mcp add --transport http --scope user whatsapp http://127.0.0.1:8080/mcp
+claude mcp get whatsapp
+```
+
+If the entry already points to this HTTP endpoint, reuse it. If it points
+to an older stdio setup, replace that registration in its original scope
+with the HTTP endpoint.
+
+**Codex** — After `./install.sh --codex`, verify the endpoint with
+`codex mcp get whatsapp`. For manual configuration, see
+[Connect an MCP client](#connect-an-mcp-client).
+
+Reopen the client session and call `list_accounts`. A fresh installation
+returns an empty list. Follow [Manage WhatsApp accounts](#manage-whatsapp-accounts)
+to register an alias and pair the phone. Databases, pairing sessions and media
+caches are generated locally.
+
+### Manage the Linux service
 
 Keep the checkout at its original path and run the installer again to rebuild
 after updating. New accounts live under `whatsapp-bridge/account-stores/`. An existing
