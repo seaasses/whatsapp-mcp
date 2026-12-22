@@ -38,6 +38,7 @@ type reader struct {
 	ctx          context.Context
 	tx           *sql.Tx
 	names, users map[string]string
+	links        map[string]string
 	linkedChat   string
 }
 

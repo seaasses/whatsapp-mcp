@@ -18,20 +18,31 @@ const projection = `SELECT m.id,m.chat_jid,m.sender,coalesce(m.content,'') AS co
 julianday(m.timestamp) AS stamp,m.is_from_me,nullif(m.media_type,'') AS media_type,m.filename,m.file_length,m.file_sha256 FROM messages m `
 const newest = " ORDER BY stamp DESC,m.chat_jid DESC,m.id DESC "
 
+// Prefer the LID copy when linked histories contain the same event. The
+// predicate runs before pagination, preserving independent IDs in other chats.
+const uniqueEvent = ` AND (m.chat_jid NOT LIKE '%@s.whatsapp.net' OR NOT EXISTS (
+ SELECT 1 FROM contact_names x JOIN messages copy ON copy.chat_jid=x.jid AND copy.id=m.id
+ WHERE x.other_jid=m.chat_jid AND x.jid LIKE '%@lid' AND copy.is_from_me=m.is_from_me)) `
+
 type messageKey struct{ chat, id string }
 
 func key(m object) messageKey { return messageKey{m["chat_jid"].(string), m["id"].(string)} }
 
 func (d *reader) history(op string, q readRequest) (any, error) {
 	d.names = map[string]string{}
+	d.links = map[string]string{}
 	d.users = map[string]string{}
-	names, err := d.rows("SELECT jid,name FROM directory WHERE name IS NOT NULL AND name!=''")
+	names, err := d.rows("SELECT jid,name,linked_jid FROM directory WHERE name IS NOT NULL AND name!=''")
 	if err != nil {
 		return nil, err
 	}
 	for _, n := range names {
 		jid, name := n["jid"].(string), n["name"].(string)
 		d.names[jid] = name
+		if link, ok := n["linked_jid"].(string); ok && !q.ExactChat {
+			d.links[jid] = link
+			d.links[link] = jid
+		}
 		if !strings.HasSuffix(jid, "@g.us") {
 			user := strings.Split(jid, "@")[0]
 			if old, ok := d.users[user]; ok && old != name {
@@ -46,7 +57,7 @@ func (d *reader) history(op string, q readRequest) (any, error) {
 		if q.JID == "" {
 			return nil, invalid("Missing jid")
 		}
-		rows, err := d.rows(projection+"WHERE m.chat_jid IN (?,?) OR m.sender IN (?,?,?,?)"+newest+"LIMIT 1", q.JID, q.Linked, q.JID, strings.Split(q.JID, "@")[0], q.Linked, strings.Split(q.Linked, "@")[0])
+		rows, err := d.rows(projection+"WHERE (m.chat_jid IN (?,?) OR m.sender IN (?,?,?,?))"+uniqueEvent+newest+"LIMIT 1", q.JID, q.Linked, q.JID, strings.Split(q.JID, "@")[0], q.Linked, strings.Split(q.Linked, "@")[0])
 		if err != nil || len(rows) == 0 {
 			return nil, err
 		}
@@ -230,7 +241,15 @@ func (d *reader) neighbors(m object, n int, previous bool) ([]object, error) {
 	if previous {
 		op, order = "<", "DESC"
 	}
-	rows, err := d.rows(projection+"WHERE m.chat_jid=? AND (julianday(m.timestamp),m.id) "+op+" (?,?) ORDER BY stamp "+order+",m.id "+order+" LIMIT ?", m["chat_jid"], m["stamp"], m["id"], n)
+	chat := m["chat_jid"].(string)
+	predicate := "m.chat_jid=?"
+	args := []any{chat}
+	if other := d.links[chat]; other != "" {
+		predicate = "m.chat_jid IN (?,?) AND m.id!=?" + uniqueEvent
+		args = append(args, other, m["id"])
+	}
+	args = append(args, m["stamp"], m["id"], n)
+	rows, err := d.rows(projection+"WHERE "+predicate+" AND (julianday(m.timestamp),m.id) "+op+" (?,?) ORDER BY stamp "+order+",m.id "+order+" LIMIT ?", args...)
 	if previous {
 		slices.Reverse(rows)
 	}
@@ -242,7 +261,16 @@ func (d *reader) context(q readRequest) (any, error) {
 	if len(q.Before) > 0 && json.Unmarshal(q.Before, &left) != nil || len(q.After) > 0 && json.Unmarshal(q.After, &right) != nil || left < 0 || left > 50 || right < 0 || right > 50 || q.Replies < 0 || q.Replies > 100 {
 		return nil, invalid("Invalid context bounds")
 	}
-	rows, err := d.rows(projection+"WHERE m.id=? AND (?='' OR m.chat_jid=?) LIMIT 2", q.ID, q.Chat, q.Chat)
+	lookup := "WHERE m.id=? AND m.chat_jid=?"
+	args := []any{q.ID, q.Chat}
+	if q.Chat == "" {
+		lookup = "WHERE m.id=?"
+		args = []any{q.ID}
+		if !q.ExactChat {
+			lookup += uniqueEvent
+		}
+	}
+	rows, err := d.rows(projection+lookup+" LIMIT 2", args...)
 	if err != nil {
 		return nil, err
 	}
@@ -261,8 +289,13 @@ func (d *reader) context(q readRequest) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	replies, err := d.rows(projection+`JOIN message_metadata x ON m.id=x.id AND m.chat_jid=x.chat_jid
- WHERE x.reply_to_id=? AND x.reply_to_chat_jid=? ORDER BY stamp,m.chat_jid,m.id LIMIT ?`, q.ID, target["chat_jid"], q.Replies+1)
+	d.linkedChat = d.links[key(target).chat]
+	query := projection + `JOIN message_metadata x ON m.id=x.id AND m.chat_jid=x.chat_jid
+ WHERE x.reply_to_id=? AND x.reply_to_chat_jid IN (?,?)`
+	if d.linkedChat != "" {
+		query += uniqueEvent
+	}
+	replies, err := d.rows(query+" ORDER BY stamp,m.chat_jid,m.id LIMIT ?", q.ID, target["chat_jid"], d.linkedChat, q.Replies+1)
 	if err != nil {
 		return nil, err
 	}
@@ -281,6 +314,9 @@ func (d *reader) list(q readRequest) (any, error) {
 		return nil, invalid("Invalid context bounds")
 	}
 	sql := projection + "WHERE 1=1"
+	if !q.ExactChat {
+		sql += uniqueEvent
+	}
 	args := []any{}
 	for _, bound := range []struct {
 		raw json.RawMessage

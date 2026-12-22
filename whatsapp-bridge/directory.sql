@@ -5,6 +5,7 @@ CREATE TABLE IF NOT EXISTS contact_names (
  profile TEXT NOT NULL DEFAULT '',
  business TEXT NOT NULL DEFAULT ''
 );
+CREATE INDEX IF NOT EXISTS linked_contact_idx ON contact_names(other_jid);
 CREATE TABLE IF NOT EXISTS nicknames(jid TEXT PRIMARY KEY, nickname TEXT NOT NULL);
 CREATE VIEW IF NOT EXISTS directory AS
  SELECT c.jid, c.last_message_time,

@@ -283,6 +283,21 @@ class MessageReaderTests(unittest.TestCase):
         self.assertEqual(result["result"],[])
         self.assertIn("sync_status",result)
 
+    def test_linked_copies_are_collapsed_before_paging(self):
+        phone = "551100001111@s.whatsapp.net"
+        self.conn.execute("INSERT INTO chats VALUES (?, 'Alice',NULL)", (phone,))
+        self.conn.execute("INSERT INTO contact_names(jid,other_jid) VALUES(?,'a@lid')", (phone,))
+        self.add("parent", chat=phone, stamp="2026-11-18 09:00:01-03:00", text="original")
+        self.add("older", chat=phone, stamp="2026-11-17 10:00:00-03:00")
+        page = self.call("list_messages",chat_jid=phone,limit=2,include_context=False)
+        self.assertEqual([m["id"] for m in page["messages"]],["parent","reply"])
+        more = self.call("list_messages",chat_jid=phone,cursor=page["next_cursor"],include_context=False)
+        self.assertEqual([m["id"] for m in more["messages"]],["older"])
+        ctx = self.call("get_message_context",message_id="parent",before=1)
+        self.assertEqual(ctx["before"][0]["id"],"older")
+        self.assertEqual(ctx["message"]["chat_jid"],"a@lid")
+        self.assertEqual(self.call("list_messages",chat_jid=phone,exact_chat=True)["matched_count"],2)
+
     def test_cached_transcript_and_preview(self):
         self.add("voice")
         self.conn.execute("UPDATE messages SET media_type='audio',file_sha256=zeroblob(32) WHERE id='voice'")

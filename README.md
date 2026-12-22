@@ -162,7 +162,7 @@ to clear it. This changes only the selected account's local label.
 list_messages searches text, captions and saved transcripts while ignoring
 case and accents. Direct chats linked by the session's LID and phone map
 are searched together. Use exact_chat=true to query just the specified JID.
-Each message retains its original chat_jid. Repeat the same filters and pass
+Each message retains its original chat_jid. When both linked histories have the same message ID and direction, the merged view prefers the LID copy before applying pagination. Use exact_chat to inspect either original. Repeat the same filters and pass
 next_cursor as cursor without page for older matches while new events arrive.
 Read tools accept wait_for_sync_seconds up to 30. Set with_status=true on
 contact and chat lookups to receive result and sync_status, even for no hits.

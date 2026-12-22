@@ -501,6 +501,10 @@
           "minimum": 0,
           "maximum": 30,
           "description": "Wait for offline delivery and pending history work up to this many seconds."
+        },
+        "exact_chat": {
+          "type": "boolean",
+          "description": "Restrict neighbors and replies to the original chat JID."
         }
       },
       "required": [
