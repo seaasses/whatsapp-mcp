@@ -21,6 +21,13 @@ func handleMessage(client *whatsmeow.Client, store *MessageStore, msg *events.Me
 	if raw == nil {
 		return nil
 	}
+	if poll := msg.Message.GetPollUpdateMessage(); poll != nil {
+		vote, err := client.DecryptPollVote(context.Background(), msg)
+		if err != nil {
+			return err
+		}
+		return store.vote(msg.Info.Chat.String(), poll.GetPollCreationMessageKey().GetID(), msg.Info.Sender.ToNonAD().String(), msg.Info.Timestamp, vote.GetSelectedOptions())
+	}
 	var name string
 	if chat.Server == types.GroupServer {
 		if err := store.db.QueryRow("SELECT name FROM chats WHERE jid=?", chat.String()).Scan(&name); errors.Is(err, sql.ErrNoRows) || name == "" {
@@ -33,7 +40,11 @@ func handleMessage(client *whatsmeow.Client, store *MessageStore, msg *events.Me
 	} else if !msg.Info.IsFromMe && chat.Server != types.NewsletterServer {
 		name = msg.Info.PushName
 	}
-	return store.ingest(msg.Info.ID, chat.String(), msg.Info.Sender.ToNonAD().String(), name, msg.Info.Timestamp, msg.Info.IsFromMe, raw)
+	source := "live"
+	if msg.Info.IsFromMe {
+		source = "device"
+	}
+	return store.ingestFrom(source, msg.Info.ID, chat.String(), msg.Info.Sender.ToNonAD().String(), name, msg.Info.Timestamp, msg.Info.IsFromMe, raw)
 }
 
 func handleHistorySync(client *whatsmeow.Client, store *MessageStore, sync *events.HistorySync, logger waLog.Logger) bool {
@@ -47,6 +58,9 @@ func ingestHistory(client *whatsmeow.Client, store *MessageStore, sync *events.H
 		if err != nil || chat.User == "" {
 			rejected++
 			continue
+		}
+		if err := store.historyFlags(conversation); err != nil {
+			rejected++
 		}
 		name := conversation.GetDisplayName()
 		if name == "" {
@@ -67,11 +81,11 @@ func ingestHistory(client *whatsmeow.Client, store *MessageStore, sync *events.H
 				rejected++
 				continue
 			}
-			if messageType(event.Message) == "protocol" || messageType(event.RawMessage) == "protocol" {
+			if event.RawMessage == nil {
 				skipped++
 				continue
 			}
-			err = store.ingest(web.GetKey().GetID(), chat.String(), event.Info.Sender.ToNonAD().String(), name, event.Info.Timestamp, event.Info.IsFromMe, event.RawMessage)
+			err = store.ingestFrom("history", web.GetKey().GetID(), chat.String(), event.Info.Sender.ToNonAD().String(), name, event.Info.Timestamp, event.Info.IsFromMe, event.RawMessage)
 			if status != nil {
 				status.recordWrite(messageKey{chat.String(), web.GetKey().GetID()}, err)
 			}
@@ -79,6 +93,22 @@ func ingestHistory(client *whatsmeow.Client, store *MessageStore, sync *events.H
 				logger.Warnf("History write failed: %v", err)
 				rejected++
 				continue
+			}
+			if web.Starred != nil {
+				e := change{Kind: "star", Chat: chat.String(), ID: event.Info.ID, At: event.Info.Timestamp, Source: "history"}
+				if err := store.attribute(e, "star", web.GetStarred()); err != nil {
+					rejected++
+				}
+			}
+			for _, receipt := range web.GetUserReceipt() {
+				for kind, stamp := range map[string]int64{"delivered": receipt.GetReceiptTimestamp(), "read": receipt.GetReadTimestamp(), "played": receipt.GetPlayedTimestamp()} {
+					if stamp == 0 {
+						continue
+					}
+					if err := store.record(change{Kind: "receipt." + kind, Chat: chat.String(), ID: event.Info.ID, Actor: receipt.GetUserJID(), At: time.Unix(stamp, 0), Source: "history"}); err != nil {
+						rejected++
+					}
+				}
 			}
 			stored++
 		}

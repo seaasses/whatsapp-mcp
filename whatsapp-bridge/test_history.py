@@ -32,8 +32,8 @@ class MessageReaderTests(unittest.TestCase):
         cls.binary = str(Path(tmp.name) / 'fixture')
         subprocess.run(['go', 'test', '-c', '-o', cls.binary], check=True, cwd=Path(__file__).parent)
 
-    def call(self, name, **args):
-        return call(self.url, name, **args)
+    def call(self, tool, **args):
+        return call(self.url, tool, **args)
 
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -55,6 +55,7 @@ class MessageReaderTests(unittest.TestCase):
             INSERT INTO chats VALUES ('a@lid','Alice',NULL),('b@lid','Bob',NULL);
         ''')
         self.conn.executescript(Path(__file__).with_name("directory.sql").read_text())
+        self.conn.executescript(Path(__file__).with_name("agent.sql").read_text())
         self.conn.execute("CREATE TABLE audio_transcripts(id TEXT,sha256 TEXT,language TEXT,model_selection TEXT,version INTEGER,transcription TEXT,model TEXT,backend TEXT,device TEXT)")
         self.conn.execute("INSERT INTO contact_names(jid,other_jid) VALUES('a@lid','551100001111@s.whatsapp.net')")
         self.add('parent', text='original')
@@ -308,6 +309,41 @@ class MessageReaderTests(unittest.TestCase):
         preview=self.call("send_message",recipient="a@lid",message="ok",reply_to_message_id="voice",preview=True)
         self.assertEqual(preview["state"],"preview")
         self.assertEqual(preview["reply_to"]["message_type"],"audio")
+
+    def test_agent_read_actions_and_batch_previews(self):
+        capabilities = self.call("get_capabilities")
+        self.assertIn("write", capabilities["scopes"])
+        journal = self.call("list_events", cursor="latest")
+        self.assertEqual(journal["events"], [])
+        info = self.call("get_message_info", chat_jid="a@lid", message_id="reply")
+        self.assertEqual(info["receipts"], [])
+        inbox = self.call("list_chats", filter="direct", with_status=True)
+        self.assertEqual(inbox["sync_status"]["event_cursor"], journal["next_cursor"])
+        self.assertIsNone(inbox["result"][0]["unread_count"])
+        self.assertEqual(self.call("list_messages", filter="media")["messages"], [])
+        self.assertEqual(self.call("list_messages", mention="b@lid", include_context=False)["matched_count"], 1)
+        self.assertEqual(self.call("list_messages", reply_to_id="parent", include_context=False)["matched_count"], 1)
+        args = dict(action="react", chat_jid="a@lid", message_id="reply", text="👍", idempotency_key="first")
+        self.assertEqual(self.call("message_action",preview=True,**args)["target"]["content"],"yes")
+        items = [dict(tool="message_action", arguments=args),dict(tool="send_message",arguments=dict(message="test",recipient="a@lid",idempotency_key="second")),dict(tool="send_message",arguments={})]
+        result=self.call("batch_actions",preview=True,items=items)["items"]
+        self.assertEqual([item["result"]["state"] for item in result[:2]],["preview","preview"])
+        self.assertIn("error",result[2])
+        with self.assertRaises(ValueError):
+            self.call("list_events",cursor="another:0")
+
+    def test_structured_and_admin_previews(self):
+        self.assertEqual(self.call("send_structured",kind="poll",name="Day?",choices=["Mon","Tue"],recipient="a@lid",preview=True)["state"],"preview")
+        self.assertEqual(self.call("forward_message",source_chat_jid="a@lid",source_message_id="reply",recipient="b@lid",preview=True)["content"],"yes")
+        for op,action,args in [
+            ("group_action","create",dict(name="New",participants=["a@lid"])),
+            ("account_action","about",dict(text="hello")),
+            ("channel_action","create",dict(name="Channel")),
+            ("chat_action","mute",dict(chat_jid="a@lid",enabled=True)),
+        ]:
+            self.assertEqual(self.call(op,action=action,preview=True,**args)["state"],"preview")
+        with self.assertRaises(ValueError):
+            self.call("send_message",recipient="a@lid",message="hey",preview=True,if_unchanged_since="wrong:1")
 
     def test_chats(self):
         self.assertEqual(len(self.call('list_chats', include_last_message=False)), 2)

@@ -381,7 +381,7 @@ func (a *accounts) addSyncFollowUp(config accountConfig, status object) {
 // Read coverage in the same SQLite snapshot as the returned messages.
 // Ignore search filters and pagination so an old match isn't mistaken for an old store.
 func (d *reader) latestLocalMessage(chat string) (any, error) {
-	query := "SELECT strftime('%Y-%m-%dT%H:%M:%fZ', max(julianday(timestamp))) FROM messages"
+	query := "SELECT strftime('%Y-%m-%dT%H:%M:%fZ', max(julianday(timestamp))) FROM visible_messages"
 	var args []any
 	if chat != "" {
 		query += " WHERE chat_jid IN (?,?)"

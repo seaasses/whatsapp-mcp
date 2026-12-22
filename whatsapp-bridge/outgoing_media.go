@@ -17,6 +17,9 @@ import (
 func outgoingMessage(ctx context.Context, client sendClient, req SendMessageRequest, quote *waProto.ContextInfo) (*waProto.Message, error) {
 	msg := &waProto.Message{}
 	message, mediaPath := req.Message, req.MediaPath
+	if mediaPath == "" && req.Kind != "" {
+		return req.richMessage(quote)
+	}
 	if mediaPath == "" {
 		if quote != nil {
 			msg.ExtendedTextMessage = &waProto.ExtendedTextMessage{Text: &message, ContextInfo: quote}
@@ -53,6 +56,12 @@ func outgoingMessage(ctx context.Context, client sendClient, req SendMessageRequ
 	var mediaType whatsmeow.MediaType
 	var mimeType string
 
+	if req.Kind == "sticker" && (fileExt != "webp" || len(mediaData) < 12 || string(mediaData[8:12]) != "WEBP") {
+		return nil, fmt.Errorf("sticker requires WebP")
+	}
+	if req.Kind == "gif" && fileExt != "mp4" {
+		return nil, fmt.Errorf("GIF playback requires MP4")
+	}
 	// Handle different media types
 	switch fileExt {
 	// Image types
@@ -98,6 +107,10 @@ func outgoingMessage(ctx context.Context, client sendClient, req SendMessageRequ
 	if err != nil {
 		return nil, err
 	}
+	if req.Kind == "sticker" {
+		msg.StickerMessage = &waProto.StickerMessage{ContextInfo: quote, Mimetype: &mimeType, URL: &resp.URL, DirectPath: &resp.DirectPath, MediaKey: resp.MediaKey, FileEncSHA256: resp.FileEncSHA256, FileSHA256: resp.FileSHA256, FileLength: &resp.FileLength}
+		return msg, nil
+	}
 	// Create the appropriate message type based on media type
 	switch mediaType {
 	case whatsmeow.MediaImage:
@@ -126,7 +139,7 @@ func outgoingMessage(ctx context.Context, client sendClient, req SendMessageRequ
 			PTT:           proto.Bool(true),
 		}
 	case whatsmeow.MediaVideo:
-		msg.VideoMessage = &waProto.VideoMessage{
+		msg.VideoMessage = &waProto.VideoMessage{GifPlayback: proto.Bool(req.Kind == "gif"),
 			Caption:       proto.String(message),
 			ContextInfo:   quote,
 			Mimetype:      proto.String(mimeType),

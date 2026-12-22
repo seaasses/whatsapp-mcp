@@ -110,7 +110,7 @@
   },
   {
     "name": "list_messages",
-    "description": "Read all message types (including text and media) in both directions by default. For general requests for messages, history or summaries, omit media_type and is_from_me. Omitted or null means unrestricted for each filter. Apply only explicitly requested restrictions. Filters apply before pagination. With include_context=true, neighbors may fall outside the filters and are marked is_match=false. Use include_context=false to return only matches.\n    Read messages as structured JSON with explicit reply links, quoted previews,\n    sender identity, media metadata, mentions, forwarding flags and observed reactions.\n    Use media.transcription when already saved. Listing messages never runs Whisper. Selects newest matching messages by page, then returns them chronologically with\n    deduplicated neighbors marked is_match=false. reply_to is independent of\n    include_context and resolves parents outside the page. Uncaptured metadata is unknown.\n    Follow the top-level has_more and next_page fields. Check sync_status for WhatsApp connectivity, offline delivery and the most recent message stored locally, independent of the search filters. Saved sessions reconnect automatically. If offline, recovering or synchronizing, share available results with the latest local timestamp and recheck when recency matters. Only request user input for a required QR pairing. Offline delivery can finish before history import starts. Report whether the import is in progress, an observed stream finished, or completion is unconfirmed. Treat overall history completeness as unverified.\n    \n    Args:\n        after: ISO-8601 exclusive lower bound with timezone, e.g. 2026-11-18T00:00:00-03:00\n        before: ISO-8601 exclusive upper bound with timezone\n        sender_phone_number: Optional phone number to filter messages by sender\n        chat_jid: Optional chat JID to filter messages by chat\n        query: Optional search term to filter messages by content\n        media_type: Restrict to audio, image, video, document or sticker only when requested.\n        is_from_me: true for sent only, false for received only, omitted or null for both.\n        limit: Matching messages per page, 1-10000 (neighbors may increase returned_count)\n        page: Page number for pagination (default 0)\n        include_context: Whether to include messages before and after matches (default True)\n        context_before: Number of messages to include before each match (default 1)\n        context_after: Number of messages to include after each match (default 1)\n     Search ignores case and accents and includes cached transcripts. Prefer next_cursor for pagination.",
+    "description": "Read all message types (including text and media) in both directions by default. For general requests for messages, history or summaries, omit media_type and is_from_me. Omitted or null means unrestricted for each filter. Apply only explicitly requested restrictions. Filters apply before pagination. With include_context=true, neighbors may fall outside the filters and are marked is_match=false. Use include_context=false to return only matches.\n    Read messages as structured JSON with explicit reply links, quoted previews,\n    sender identity, media metadata, mentions, forwarding flags and observed reactions.\n    Use media.transcription when already saved. Listing messages never runs Whisper. Selects newest matching messages by page, then returns them chronologically with\n    deduplicated neighbors marked is_match=false. reply_to is independent of\n    include_context and resolves parents outside the page. Uncaptured metadata is unknown.\n    Follow the top-level has_more and next_page fields. Check sync_status for WhatsApp connectivity, offline delivery and the most recent message stored locally, independent of the search filters. Saved sessions reconnect automatically. If offline, recovering or synchronizing, share available results with the latest local timestamp and recheck when recency matters. Only request user input for a required QR pairing. Offline delivery can finish before history import starts. Report whether the import is in progress, an observed stream finished, or completion is unconfirmed. Treat overall history completeness as unverified.\n    \n    Args:\n        after: ISO-8601 exclusive lower bound with timezone, e.g. 2026-11-18T00:00:00-03:00\n        before: ISO-8601 exclusive upper bound with timezone\n        sender_phone_number: Optional phone number to filter messages by sender\n        chat_jid: Optional chat JID to filter messages by chat\n        query: Optional search term to filter messages by content\n        media_type: Restrict to audio, image, video, document or sticker only when requested.\n        is_from_me: true for sent only, false for received only, omitted or null for both.\n        limit: Matching messages per page, 1-10000 (neighbors may increase returned_count)\n        page: Page number for pagination (default 0)\n        include_context: Whether to include messages before and after matches (default True)\n        context_before: Number of messages to include before each match (default 1)\n        context_after: Number of messages to include after each match (default 1)\n     Search ignores case and accents and includes cached transcripts. Prefer next_cursor for pagination. Filter by mentions of you, replies to your messages, active Status posts, media gallery, observed reactions, stars, links, filename or labels. Use get_message_info for structured details.",
     "inputSchema": {
       "properties": {
         "after": {
@@ -249,6 +249,43 @@
         "exact_chat": {
           "type": "boolean",
           "description": "Restrict to the original JID. Otherwise linked LID and phone chats are read together."
+        },
+        "filter": {
+          "type": "string",
+          "enum": [
+            "all",
+            "mentions",
+            "replies",
+            "media",
+            "reactions",
+            "status"
+          ]
+        },
+        "starred": {
+          "type": "boolean"
+        },
+        "has_link": {
+          "type": "boolean"
+        },
+        "filename": {
+          "type": "string",
+          "minLength": 1
+        },
+        "mention": {
+          "type": "string",
+          "minLength": 1
+        },
+        "reply_to_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "message_type": {
+          "type": "string",
+          "minLength": 1
+        },
+        "label_id": {
+          "type": "string",
+          "minLength": 1
         }
       },
       "title": "list_messagesArguments",
@@ -258,7 +295,7 @@
   },
   {
     "name": "list_chats",
-    "description": "Get WhatsApp chats matching specified criteria.\n    \n    Args:\n        query: Optional search term to filter chats by name or JID\n        limit: Maximum number of chats to return (default 20)\n        page: Page number for pagination (default 0)\n        include_last_message: Whether to include the last message in each chat (default True)\n        sort_by: Field to sort results by, either \"last_active\" or \"name\" (default \"last_active\")\n    ",
+    "description": "Get WhatsApp chats matching specified criteria.\n    \n    Args:\n        query: Optional search term to filter chats by name or JID\n        limit: Maximum number of chats to return (default 20)\n        page: Page number for pagination (default 0)\n        include_last_message: Whether to include the last message in each chat (default True)\n        sort_by: Field to sort results by, either \"last_active\" or \"name\" (default \"last_active\")\n     Inbox flags and counts reflect observed state; null means unknown. Use with_status=true to get event_cursor.",
     "inputSchema": {
       "properties": {
         "query": {
@@ -306,6 +343,31 @@
         "with_status": {
           "type": "boolean",
           "description": "Include sync_status and wrap legacy results in result where necessary."
+        },
+        "filter": {
+          "type": "string",
+          "enum": [
+            "all",
+            "unread",
+            "pinned",
+            "archived",
+            "muted",
+            "groups",
+            "direct",
+            "channels",
+            "mentions",
+            "replies"
+          ]
+        },
+        "exclude_muted": {
+          "type": "boolean"
+        },
+        "exclude_archived": {
+          "type": "boolean"
+        },
+        "label_id": {
+          "type": "string",
+          "minLength": 1
         }
       },
       "title": "list_chatsArguments",
@@ -546,11 +608,27 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 200,
-          "description": "Reuse for the same logical send, including retries."
+          "description": "Stable per intended operation. Reuse on retries."
         },
         "preview": {
           "type": "boolean",
-          "description": "Validate and show the recipient and quote without uploading or sending."
+          "description": "True returns the proposed target and operation without applying it."
+        },
+        "if_unchanged_since": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Abort when conversation changed since sync_status.event_cursor or a list_events cursor."
+        },
+        "mentions": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 50,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "Individual JIDs to mention, with matching visible @numbers in the text."
         }
       },
       "required": [
@@ -593,11 +671,31 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 200,
-          "description": "Reuse for the same logical send, including retries."
+          "description": "Stable per intended operation. Reuse on retries."
         },
         "preview": {
           "type": "boolean",
-          "description": "Validate and show the recipient and quote without uploading or sending."
+          "description": "True returns the proposed target and operation without applying it."
+        },
+        "if_unchanged_since": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Abort when conversation changed since sync_status.event_cursor or a list_events cursor."
+        },
+        "mentions": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 50,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "Individual JIDs to mention, with matching visible @numbers in the text."
+        },
+        "message": {
+          "type": "string",
+          "description": "Caption for a photo, video or document."
         }
       },
       "required": [
@@ -640,11 +738,27 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 200,
-          "description": "Reuse for the same logical send, including retries."
+          "description": "Stable per intended operation. Reuse on retries."
         },
         "preview": {
           "type": "boolean",
-          "description": "Validate and show the recipient and quote without uploading or sending."
+          "description": "True returns the proposed target and operation without applying it."
+        },
+        "if_unchanged_since": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Abort when conversation changed since sync_status.event_cursor or a list_events cursor."
+        },
+        "mentions": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 50,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "Individual JIDs to mention, with matching visible @numbers in the text."
         }
       },
       "required": [
@@ -760,6 +874,1232 @@
       "required": [
         "chat_jid"
       ]
+    }
+  },
+  {
+    "name": "get_capabilities",
+    "description": "Inspect the account session, permissions, supported operations, limitations and optionally group or channel role.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "account": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Account alias; required for multiple accounts."
+        },
+        "chat_jid": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "list_events",
+    "description": "List observed changes ordered by local arrival. Independent cursors per account and filters. History imports are historical. Resolve content by chat and message IDs.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "account": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Account alias; required for multiple accounts."
+        },
+        "cursor": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Opaque next_cursor, latest to start now, omit to replay the local journal."
+        },
+        "chat_jid": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "type": "string",
+          "minLength": 1
+        },
+        "source": {
+          "type": "string",
+          "enum": [
+            "live",
+            "history",
+            "device",
+            "agent"
+          ]
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 500
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "wait_for_events",
+    "description": "Wait up to 60 seconds for observed changes ordered by local arrival. Independent cursors per account and filters. History imports are historical. Resolve content by chat and message IDs.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "account": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Account alias; required for multiple accounts."
+        },
+        "cursor": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Opaque next_cursor, latest to start now, omit to replay the local journal."
+        },
+        "chat_jid": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "type": "string",
+          "minLength": 1
+        },
+        "source": {
+          "type": "string",
+          "enum": [
+            "live",
+            "history",
+            "device",
+            "agent"
+          ]
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 500
+        },
+        "timeout_seconds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 60
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "get_message_info",
+    "description": "Observed message receipts, participant IDs, changes, expiration, stars, location, contact, poll and vote details. Missing evidence is unknown.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "account": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Account alias; required for multiple accounts."
+        },
+        "chat_jid": {
+          "type": "string",
+          "minLength": 1
+        },
+        "message_id": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "chat_jid",
+        "message_id"
+      ]
+    }
+  },
+  {
+    "name": "list_actions",
+    "description": "Check operations and sends by key or chat. Unknown outcomes require reconciliation.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "account": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Account alias; required for multiple accounts."
+        },
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 1
+        },
+        "chat_jid": {
+          "type": "string",
+          "minLength": 1
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "list_labels",
+    "description": "List observed labels and label associations.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "account": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Account alias; required for multiple accounts."
+        },
+        "chat_jid": {
+          "type": "string",
+          "minLength": 1
+        },
+        "label_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "list_calls",
+    "description": "List observed call events including offers, rejections and terminations. A termination alone does not prove a missed call.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "account": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Account alias; required for multiple accounts."
+        },
+        "chat_jid": {
+          "type": "string",
+          "minLength": 1
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "search_address_book",
+    "description": "Search account contacts and profiles even when no direct chat exists. Returns up to 100 candidates.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "account": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Account alias; required for multiple accounts."
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "text"
+      ]
+    }
+  },
+  {
+    "name": "list_groups",
+    "description": "Get joined groups, communities, roles and restrictions. Optional target_jid restricts to shared groups.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "account": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Account alias; required for multiple accounts."
+        },
+        "target_jid": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "group_info",
+    "description": "Query a group's details, members, requests, invite link or community. Supply chat_jid or an invite code to inspect.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "account": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Account alias; required for multiple accounts."
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "details",
+            "invite",
+            "inspect_invite",
+            "requests",
+            "subgroups",
+            "community_participants"
+          ]
+        },
+        "chat_jid": {
+          "type": "string",
+          "minLength": 1
+        },
+        "code": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "action"
+      ]
+    }
+  },
+  {
+    "name": "channel_info",
+    "description": "List subscriptions, channel details or posts. For posts, server_id selects older posts. Supply code for inspect_invite.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "account": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Account alias; required for multiple accounts."
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "subscriptions",
+            "details",
+            "posts",
+            "inspect_invite"
+          ]
+        },
+        "chat_jid": {
+          "type": "string",
+          "minLength": 1
+        },
+        "code": {
+          "type": "string",
+          "minLength": 1
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "server_id": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "action"
+      ]
+    }
+  },
+  {
+    "name": "contact_info",
+    "description": "Query profile, business, photo or devices by chat_jid, check_number by international phone_number or resolve_link by code. Presence returns only a previous observation when available.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "account": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Account alias; required for multiple accounts."
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "check_number",
+            "profile",
+            "business",
+            "photo",
+            "devices",
+            "resolve_link",
+            "presence"
+          ]
+        },
+        "chat_jid": {
+          "type": "string",
+          "minLength": 1
+        },
+        "phone_number": {
+          "type": "string",
+          "minLength": 1
+        },
+        "code": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "action"
+      ]
+    }
+  },
+  {
+    "name": "account_info",
+    "description": "Read current privacy settings, status audience, blocked users, contact link or device IDs for this account.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "account": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Account alias; required for multiple accounts."
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "privacy",
+            "status_audience",
+            "blocklist",
+            "contact_link",
+            "devices"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "action"
+      ]
+    }
+  },
+  {
+    "name": "message_action",
+    "description": "Target an exact message. Use text for emoji or edit. Use enabled for stars, pins and labels. Vote with exact option names or [] to withdraw. Receipts are explicit. Mutates the account unless preview=true. Only act when requested.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "account": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Account alias; required for multiple accounts."
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "react",
+            "remove_reaction",
+            "edit",
+            "revoke",
+            "delete_for_me",
+            "star",
+            "label_message",
+            "pin_message",
+            "vote",
+            "read_receipt",
+            "played_receipt"
+          ]
+        },
+        "chat_jid": {
+          "type": "string",
+          "minLength": 1
+        },
+        "message_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "text": {
+          "type": "string"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "choices": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 12,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "label_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "duration_seconds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2592000
+        },
+        "preview": {
+          "type": "boolean",
+          "description": "True returns the proposed target and operation without applying it."
+        },
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "Stable per intended operation. Reuse on retries."
+        },
+        "if_unchanged_since": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Abort when conversation changed since sync_status.event_cursor or a list_events cursor."
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "action",
+        "chat_jid",
+        "message_id"
+      ]
+    }
+  },
+  {
+    "name": "chat_action",
+    "description": "Use message_id as inclusive anchor for mark_read, mark_unread, archive, clear or delete_chat. Chat markers are separate from sending receipts. Set enabled for archive/mute/pin/label. Duration 0 means permanent mute or disappearing off. Mutates the account unless preview=true. Only act when requested.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "account": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Account alias; required for multiple accounts."
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "mark_read",
+            "mark_unread",
+            "archive",
+            "mute",
+            "pin",
+            "label",
+            "clear",
+            "delete_chat",
+            "disappearing",
+            "typing",
+            "recording",
+            "paused"
+          ]
+        },
+        "chat_jid": {
+          "type": "string",
+          "minLength": 1
+        },
+        "message_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "label_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "duration_seconds": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 315360000
+        },
+        "preview": {
+          "type": "boolean",
+          "description": "True returns the proposed target and operation without applying it."
+        },
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "Stable per intended operation. Reuse on retries."
+        },
+        "if_unchanged_since": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Abort when conversation changed since sync_status.event_cursor or a list_events cursor."
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "action",
+        "chat_jid"
+      ]
+    }
+  },
+  {
+    "name": "group_action",
+    "description": "Manage groups. Use participants for membership, name for creation/rename, text for description, code to join, JPEG media_path for photo, target_jid for linked group, enabled for settings. Mutates the account unless preview=true. Only act when requested.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "account": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Account alias; required for multiple accounts."
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "create",
+            "create_community",
+            "join",
+            "leave",
+            "add",
+            "remove",
+            "promote",
+            "demote",
+            "approve",
+            "reject",
+            "rename",
+            "description",
+            "photo",
+            "remove_photo",
+            "reset_invite",
+            "link",
+            "unlink",
+            "lock",
+            "announcements",
+            "join_approval",
+            "admin_add_only"
+          ]
+        },
+        "chat_jid": {
+          "type": "string",
+          "minLength": 1
+        },
+        "participants": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 50,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "text": {
+          "type": "string"
+        },
+        "code": {
+          "type": "string",
+          "minLength": 1
+        },
+        "media_path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "target_jid": {
+          "type": "string",
+          "minLength": 1
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "preview": {
+          "type": "boolean",
+          "description": "True returns the proposed target and operation without applying it."
+        },
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "Stable per intended operation. Reuse on retries."
+        },
+        "if_unchanged_since": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Abort when conversation changed since sync_status.event_cursor or a list_events cursor."
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "action"
+      ]
+    }
+  },
+  {
+    "name": "account_action",
+    "description": "Manage privacy, contacts, presence and labels. Use name/text for privacy key/value, name for profile or contact, text for about, chat_jid for a person. save_contact is experimental. Mutates the account unless preview=true. Only act when requested.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "account": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Account alias; required for multiple accounts."
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "name",
+            "about",
+            "privacy",
+            "default_timer",
+            "online",
+            "offline",
+            "subscribe_presence",
+            "edit_label",
+            "remove_label",
+            "reset_contact_link",
+            "save_contact",
+            "block",
+            "unblock"
+          ]
+        },
+        "chat_jid": {
+          "type": "string",
+          "minLength": 1
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "text": {
+          "type": "string"
+        },
+        "duration_seconds": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 7776000
+        },
+        "label_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "color": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 19
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "preview": {
+          "type": "boolean",
+          "description": "True returns the proposed target and operation without applying it."
+        },
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "Stable per intended operation. Reuse on retries."
+        },
+        "if_unchanged_since": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Abort when conversation changed since sync_status.event_cursor or a list_events cursor."
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "action"
+      ]
+    }
+  },
+  {
+    "name": "channel_action",
+    "description": "Manage newsletters by chat_jid. Use name and text to create. Use server_id and text emoji for reactions. Publish with send_message or send_file. Mutates the account unless preview=true. Only act when requested.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "account": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Account alias; required for multiple accounts."
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "create",
+            "follow",
+            "unfollow",
+            "mute",
+            "react",
+            "mark_viewed"
+          ]
+        },
+        "chat_jid": {
+          "type": "string",
+          "minLength": 1
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "text": {
+          "type": "string"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "server_id": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        },
+        "preview": {
+          "type": "boolean",
+          "description": "True returns the proposed target and operation without applying it."
+        },
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "Stable per intended operation. Reuse on retries."
+        },
+        "if_unchanged_since": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Abort when conversation changed since sync_status.event_cursor or a list_events cursor."
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "action"
+      ]
+    }
+  },
+  {
+    "name": "call_action",
+    "description": "Reject the current incoming call. Use the exact actor JID from list_calls as chat_jid, and the call_id as message_id. Mutates the account unless preview=true. Only act when requested.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "account": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Account alias; required for multiple accounts."
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "reject"
+          ]
+        },
+        "chat_jid": {
+          "type": "string",
+          "minLength": 1
+        },
+        "message_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "preview": {
+          "type": "boolean",
+          "description": "True returns the proposed target and operation without applying it."
+        },
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "Stable per intended operation. Reuse on retries."
+        },
+        "if_unchanged_since": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Abort when conversation changed since sync_status.event_cursor or a list_events cursor."
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "action",
+        "chat_jid",
+        "message_id"
+      ]
+    }
+  },
+  {
+    "name": "send_structured",
+    "description": "Send a location, contact card, link, poll, event invite (experimental), WebP sticker or looping MP4. Use name for poll or event title, RFC3339 starts_at and ends_at for events. Supply coordinates for location or name and vcard for contact.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "account": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Account alias; required for multiple accounts."
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "location",
+            "contact",
+            "poll",
+            "link",
+            "event",
+            "sticker",
+            "gif"
+          ]
+        },
+        "recipient": {
+          "type": "string",
+          "minLength": 1
+        },
+        "message": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "location": {
+          "type": "string"
+        },
+        "latitude": {
+          "type": "number",
+          "minimum": -90,
+          "maximum": 90
+        },
+        "longitude": {
+          "type": "number",
+          "minimum": -180,
+          "maximum": 180
+        },
+        "choices": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 12,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "selectable": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 12
+        },
+        "vcard": {
+          "type": "string",
+          "minLength": 1
+        },
+        "starts_at": {
+          "type": "string",
+          "minLength": 1
+        },
+        "ends_at": {
+          "type": "string",
+          "minLength": 1
+        },
+        "url": {
+          "type": "string",
+          "minLength": 1
+        },
+        "media_path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "reply_to_message_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "reply_to_chat_jid": {
+          "type": "string",
+          "minLength": 1
+        },
+        "mentions": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 50,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "Individual JIDs to mention, with matching visible @numbers in the text."
+        },
+        "preview": {
+          "type": "boolean",
+          "description": "True returns the proposed target and operation without applying it."
+        },
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "Stable per intended operation. Reuse on retries."
+        },
+        "if_unchanged_since": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Abort when conversation changed since sync_status.event_cursor or a list_events cursor."
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "recipient"
+      ]
+    }
+  },
+  {
+    "name": "forward_message",
+    "description": "Forward one stored text or available attachment with a forwarding marker to a specified recipient.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "account": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Account alias; required for multiple accounts."
+        },
+        "source_chat_jid": {
+          "type": "string",
+          "minLength": 1
+        },
+        "source_message_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "recipient": {
+          "type": "string",
+          "minLength": 1
+        },
+        "preview": {
+          "type": "boolean",
+          "description": "True returns the proposed target and operation without applying it."
+        },
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "Stable per intended operation. Reuse on retries."
+        },
+        "if_unchanged_since": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Abort when conversation changed since sync_status.event_cursor or a list_events cursor."
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "source_chat_jid",
+        "source_message_id",
+        "recipient"
+      ]
+    }
+  },
+  {
+    "name": "reply_privately",
+    "description": "Send a quoted reply directly to the original author of a group message or Status. Preview to check the resolved destination.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "account": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Account alias; required for multiple accounts."
+        },
+        "source_chat_jid": {
+          "type": "string",
+          "minLength": 1
+        },
+        "source_message_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1
+        },
+        "preview": {
+          "type": "boolean",
+          "description": "True returns the proposed target and operation without applying it."
+        },
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "Stable per intended operation. Reuse on retries."
+        },
+        "if_unchanged_since": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Abort when conversation changed since sync_status.event_cursor or a list_events cursor."
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "source_chat_jid",
+        "source_message_id",
+        "message"
+      ]
+    }
+  },
+  {
+    "name": "publish_status",
+    "description": "Publish text or media as a Status to the account's configured audience. Preview to inspect audience first. Experimental.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "account": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Account alias; required for multiple accounts."
+        },
+        "message": {
+          "type": "string"
+        },
+        "media_path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "preview": {
+          "type": "boolean",
+          "description": "True returns the proposed target and operation without applying it."
+        },
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "Stable per intended operation. Reuse on retries."
+        },
+        "if_unchanged_since": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Abort when conversation changed since sync_status.event_cursor or a list_events cursor."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "batch_actions",
+    "description": "Sequential operations under one account with per-item results. Mandatory distinct stable idempotency_key on each write. Outer preview=true overrides every item. Download items may trigger local transcription.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "account": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Account alias; required for multiple accounts."
+        },
+        "preview": {
+          "type": "boolean"
+        },
+        "items": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 50,
+          "items": {
+            "type": "object",
+            "required": [
+              "tool",
+              "arguments"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "tool": {
+                "type": "string",
+                "enum": [
+                  "send_message",
+                  "send_audio_message",
+                  "send_file",
+                  "send_structured",
+                  "forward_message",
+                  "reply_privately",
+                  "message_action",
+                  "chat_action",
+                  "group_action",
+                  "channel_action",
+                  "download_media"
+                ]
+              },
+              "arguments": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "items"
+      ]
+    }
+  },
+  {
+    "name": "send_album",
+    "description": "Send 2–10 photos/videos grouped in one album. Experimental. Reuse the same idempotency_key to resume. Preview first.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "recipient",
+        "files"
+      ],
+      "properties": {
+        "account": {
+          "type": "string"
+        },
+        "recipient": {
+          "type": "string",
+          "minLength": 1
+        },
+        "files": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 2,
+          "maxItems": 10
+        },
+        "caption": {
+          "type": "string",
+          "minLength": 1
+        },
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "preview": {
+          "type": "boolean"
+        }
+      }
+    }
+  },
+  {
+    "name": "get_order",
+    "description": "Fetch order details from a captured WhatsApp order using its chat and message ID.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "chat_jid",
+        "message_id"
+      ],
+      "properties": {
+        "account": {
+          "type": "string"
+        },
+        "chat_jid": {
+          "type": "string",
+          "minLength": 1
+        },
+        "message_id": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
     }
   }
 ]

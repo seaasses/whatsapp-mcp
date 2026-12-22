@@ -51,7 +51,7 @@ func (b *bridgeMCP) backfill(ctx context.Context, r backfillRequest) (object, er
 	}
 	var info types.MessageInfo
 	info.Chat = chat
-	err = b.store.db.QueryRowContext(ctx, `SELECT id,is_from_me,timestamp FROM messages WHERE chat_jid=? AND (?='' OR julianday(timestamp)>julianday(?)) ORDER BY julianday(timestamp),id LIMIT 1`, r.Chat, r.After, r.After).Scan(&info.ID, &info.IsFromMe, &info.Timestamp)
+	err = b.store.db.QueryRowContext(ctx, `SELECT id,is_from_me,timestamp FROM visible_messages WHERE chat_jid=? AND (?='' OR julianday(timestamp)>julianday(?)) ORDER BY julianday(timestamp),id LIMIT 1`, r.Chat, r.After, r.After).Scan(&info.ID, &info.IsFromMe, &info.Timestamp)
 	if err != nil {
 		return nil, err
 	}
@@ -81,7 +81,7 @@ func (s *MessageStore) backfillStatus(ctx context.Context, chat, id string) (obj
 	}
 	var oldest sql.NullString
 	var added int
-	err = s.db.QueryRowContext(ctx, `SELECT strftime('%Y-%m-%dT%H:%M:%SZ',min(julianday(timestamp))),count(*) FROM messages WHERE chat_jid=? AND (?='' OR julianday(timestamp)>julianday(?)) AND julianday(timestamp)<julianday(?)`, chat, after, after, stamp).Scan(&oldest, &added)
+	err = s.db.QueryRowContext(ctx, `SELECT strftime('%Y-%m-%dT%H:%M:%SZ',min(julianday(timestamp))),count(*) FROM visible_messages WHERE chat_jid=? AND (?='' OR julianday(timestamp)>julianday(?)) AND julianday(timestamp)<julianday(?)`, chat, after, after, stamp).Scan(&oldest, &added)
 	if err != nil {
 		return nil, err
 	}

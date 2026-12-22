@@ -131,6 +131,14 @@ func messageType(msg *waProto.Message) string {
 		return "location"
 	case msg.GetContactMessage() != nil || msg.GetContactsArrayMessage() != nil:
 		return "contact"
+	case msg.GetAlbumMessage() != nil:
+		return "album"
+	case msg.GetOrderMessage() != nil:
+		return "order"
+	case msg.GetEventMessage() != nil:
+		return "event"
+	case msg.GetPollUpdateMessage() != nil:
+		return "vote"
 	case msg.GetReactionMessage() != nil:
 		return "reaction"
 	case msg.GetProtocolMessage() != nil || msg.GetEditedMessage() != nil:
@@ -190,17 +198,45 @@ func (store *MessageStore) StoreIncoming(id, chatJID, sender string, timestamp t
 }
 
 func (store *MessageStore) ingest(id, chatJID, sender, name string, timestamp time.Time, isFromMe bool, raw *waProto.Message) error {
-	if id == "" || chatJID == "" || timestamp.IsZero() {
+	return store.ingestFrom("live", id, chatJID, sender, name, timestamp, isFromMe, raw)
+}
+
+func (store *MessageStore) ingestFrom(source, id, chatJID, sender, name string, timestamp time.Time, isFromMe bool, raw *waProto.Message) error {
+	if chatJID == "" || timestamp.IsZero() {
 		return errors.New("missing message identity or timestamp")
 	}
 	msg, meta := extractMessageMetadata(raw, chatJID)
+	if inner := msg.GetEditedMessage().GetMessage(); inner != nil {
+		msg = inner
+	}
+	if control := msg.GetProtocolMessage(); control != nil && control.Type != nil && control.GetKey().GetID() != "" {
+		at := timestamp
+		if control.GetTimestampMS() > 0 {
+			at = time.UnixMilli(control.GetTimestampMS())
+		}
+		e := change{Chat: chatJID, ID: control.GetKey().GetID(), Actor: sender, Source: source, At: at}
+		switch control.GetType() {
+		case waProto.ProtocolMessage_REVOKE:
+			e.Kind = "revoked"
+			return store.revise(e, "", true)
+		case waProto.ProtocolMessage_MESSAGE_EDIT:
+			e.Kind = "edited"
+			return store.revise(e, extractTextContent(control.GetEditedMessage()), false)
+		}
+	}
+	if id == "" {
+		return errors.New("empty message ID")
+	}
+	if meta.IsViewOnce || meta.Expiration > 0 && timestamp.Add(time.Duration(meta.Expiration)*time.Second).Before(time.Now()) {
+		return store.revise(change{Kind: "unavailable", Chat: chatJID, ID: id, Actor: sender, Source: source, At: timestamp}, "", true)
+	}
 	if msg == nil || meta.MessageType == "protocol" {
 		return nil
 	}
 	store.writeMu.Lock()
 	defer store.writeMu.Unlock()
 	for attempt := 0; ; attempt++ {
-		err := store.ingestOnce(id, chatJID, sender, name, timestamp, isFromMe, msg, meta)
+		err := store.ingestOnce(source, id, chatJID, sender, name, timestamp, isFromMe, msg, meta)
 		var sqliteErr sqlite3.Error
 		if attempt >= 2 || !errors.As(err, &sqliteErr) || (sqliteErr.Code != sqlite3.ErrBusy && sqliteErr.Code != sqlite3.ErrLocked) {
 			return err
@@ -209,7 +245,7 @@ func (store *MessageStore) ingest(id, chatJID, sender, name string, timestamp ti
 	}
 }
 
-func (store *MessageStore) ingestOnce(id, chatJID, sender, name string, timestamp time.Time, isFromMe bool, msg *waProto.Message, meta MessageMetadata) error {
+func (store *MessageStore) ingestOnce(source, id, chatJID, sender, name string, timestamp time.Time, isFromMe bool, msg *waProto.Message, meta MessageMetadata) error {
 	tx, err := store.db.Begin()
 	if err != nil {
 		return err
@@ -227,7 +263,7 @@ func (store *MessageStore) ingestOnce(id, chatJID, sender, name string, timestam
 			ts = timestamp.UnixMilli()
 		}
 		// Empty emoji is a tombstone: an older sync must not resurrect a removed reaction.
-		_, err = tx.Exec(`INSERT INTO message_reactions
+		result, err := tx.Exec(`INSERT INTO message_reactions
 			(chat_jid, message_id, sender, is_from_me, emoji, timestamp_ms) VALUES (?, ?, ?, ?, ?, ?)
 			ON CONFLICT(chat_jid, message_id, sender) DO UPDATE SET
 			emoji=excluded.emoji, timestamp_ms=excluded.timestamp_ms, is_from_me=excluded.is_from_me
@@ -236,12 +272,23 @@ func (store *MessageStore) ingestOnce(id, chatJID, sender, name string, timestam
 		if err != nil {
 			return err
 		}
+		if n, _ := result.RowsAffected(); n > 0 {
+			e := change{Kind: "reaction", Chat: chatJID, ID: reaction.GetKey().GetID(), Actor: sender, Source: source, At: time.UnixMilli(ts), Detail: object{"emoji": reaction.GetText(), "mine": isFromMe}}
+			if err := e.save(tx); err != nil {
+				return err
+			}
+		}
 		return tx.Commit()
 	}
 	content := extractTextContent(msg)
 	mediaType, filename, url, mediaKey, sha, encSHA, length := extractMediaInfo(msg)
 	if content == "" && mediaType == "" {
 		content = fmt.Sprintf("[%s message]", meta.MessageType)
+	}
+	if meta.Expiration > 0 {
+		if _, err := tx.Exec("INSERT OR IGNORE INTO lifetime(chat_jid,id,expires) VALUES(?,?,?)", chatJID, id, timestamp.Unix()+int64(meta.Expiration)); err != nil {
+			return err
+		}
 	}
 	var existing string
 	err = tx.QueryRow("SELECT metadata_json FROM message_metadata WHERE chat_jid=? AND id=?", chatJID, id).Scan(&existing)
@@ -264,6 +311,28 @@ func (store *MessageStore) ingestOnce(id, chatJID, sender, name string, timestam
 		}
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return err
+	} else {
+		var exists bool
+		err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM messages WHERE id=? AND chat_jid IN (?,(SELECT other_jid FROM contact_names WHERE jid=?))) OR EXISTS(SELECT 1 FROM revisions WHERE chat_jid=? AND id=? AND removed=1)`, id, chatJID, chatJID, chatJID, id).Scan(&exists)
+		if err != nil {
+			return err
+		}
+		if !exists {
+			e := change{Kind: "message", Chat: chatJID, ID: id, Actor: sender, Source: source, At: timestamp, Detail: object{"mine": isFromMe, "type": meta.MessageType}}
+			if err = e.save(tx); err != nil {
+				return err
+			}
+		}
+	}
+	if order := msg.GetOrderMessage(); order != nil && order.GetToken() != "" {
+		if _, err = tx.Exec("INSERT OR REPLACE INTO order_references(chat_jid,id,order_id,token) VALUES(?,?,?,?)", chatJID, id, order.GetOrderID(), order.GetToken()); err != nil {
+			return err
+		}
+	}
+	if structured := structuredContent(msg); structured != nil {
+		if _, err := setAttribute(tx, chatJID, id, "content", structured, timestamp); err != nil {
+			return err
+		}
 	}
 	data, err := json.Marshal(meta)
 	if err != nil {

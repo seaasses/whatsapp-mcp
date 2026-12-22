@@ -68,10 +68,11 @@ func (config accountConfig) deviceDir() string {
 }
 
 type bridgeMCP struct {
-	alias   string // protected by accounts.mu
-	store   *MessageStore
-	session atomic.Pointer[linkedSession]
-	rest    http.Handler
+	accountID string
+	alias     string // protected by accounts.mu
+	store     *MessageStore
+	session   atomic.Pointer[linkedSession]
+	rest      http.Handler
 }
 
 type linkedSession struct {
@@ -201,7 +202,7 @@ func (a *accounts) loadAccount(ctx context.Context, config accountConfig) (*brid
 		session.close()
 		return nil, err
 	}
-	account := &bridgeMCP{store: store, alias: config.alias}
+	account := &bridgeMCP{store: store, alias: config.alias, accountID: config.id}
 	account.session.Store(session)
 	account.rest = accountRESTHandler(account)
 	observeAccount(session, store, logger)
@@ -335,9 +336,15 @@ func observeAccount(session *linkedSession, messageStore *MessageStore, logger w
 	// Saved sessions use one retry loop shared with MCP. A second retry loop
 	// in whatsmeow could open a socket while a managed attempt is backing off.
 	client.EnableAutoReconnect = false
+	client.EmitAppStateEventsOnFullSync = true
 	session.refreshPending.Store(true)
 	client.AddEventHandler(func(event any) {
+		if err := messageStore.observeChange(event); err != nil {
+			logger.Warnf("Failed to record WhatsApp event: %v", err)
+		}
 		switch event := event.(type) {
+		case *events.Contact, *events.PushName, *events.BusinessName:
+			session.refreshPending.Store(true)
 		case *events.Message:
 			if event.Info.IsFromMe {
 				notification := event.RawMessage.GetProtocolMessage().GetHistorySyncNotification()

@@ -18,6 +18,8 @@ import (
 )
 
 type SendMessageRequest struct {
+	richFields
+	Guard     string `json:"if_unchanged_since,omitempty"`
 	Recipient string `json:"recipient"`
 	Message   string `json:"message"`
 	MediaPath string `json:"media_path,omitempty"`
@@ -64,12 +66,19 @@ func (s *MessageStore) quote(ctx context.Context, req SendMessageRequest, chat t
 		}
 		return nil, nil
 	}
+	if req.Private {
+		var err error
+		chat, err = recipientJID(req.ReplyChat)
+		if err != nil {
+			return nil, err
+		}
+	}
 	if req.ReplyChat != "" && req.ReplyChat != chat.String() {
 		return nil, errors.New("use the quoted message's original chat JID as recipient")
 	}
 	var sender, content, kind, name string
 	var mine bool
-	err := s.db.QueryRowContext(ctx, `SELECT sender,is_from_me,coalesce(content,''),coalesce(media_type,''),coalesce(filename,'') FROM messages WHERE chat_jid=? AND id=?`, chat.String(), req.ReplyID).Scan(&sender, &mine, &content, &kind, &name)
+	err := s.db.QueryRowContext(ctx, `SELECT sender,is_from_me,coalesce(content,''),coalesce(media_type,''),coalesce(filename,'') FROM visible_messages WHERE chat_jid=? AND id=?`, chat.String(), req.ReplyID).Scan(&sender, &mine, &content, &kind, &name)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, errors.New("quoted message not found in recipient chat")
 	}
@@ -100,7 +109,11 @@ func (s *MessageStore) quote(ctx context.Context, req SendMessageRequest, chat t
 	default:
 		q.Conversation = &content
 	}
-	return &waProto.ContextInfo{StanzaID: &req.ReplyID, Participant: proto.String(author.ToNonAD().String()), QuotedMessage: q}, nil
+	ctxInfo := &waProto.ContextInfo{StanzaID: &req.ReplyID, Participant: proto.String(author.ToNonAD().String()), QuotedMessage: q}
+	if req.Private {
+		ctxInfo.RemoteJID = &req.ReplyChat
+	}
+	return ctxInfo, nil
 }
 
 func (b *bridgeMCP) send(ctx context.Context, req SendMessageRequest) (object, error) {
@@ -111,7 +124,11 @@ func (b *bridgeMCP) send(ctx context.Context, req SendMessageRequest) (object, e
 			own = lid
 		}
 	}
-	return b.store.send(ctx, req, session.client, own, func() bool { return b.session.Load() == session && session.health().connection == "connected" })
+	var transport sendClient = session.client
+	if strings.HasSuffix(req.Recipient, "@newsletter") {
+		transport = &channelSender{Client: session.client}
+	}
+	return b.store.send(ctx, req, transport, own, func() bool { return b.session.Load() == session && session.health().connection == "connected" })
 }
 
 func (s *MessageStore) send(ctx context.Context, req SendMessageRequest, client sendClient, own types.JID, ready func() bool) (object, error) {
@@ -122,7 +139,7 @@ func (s *MessageStore) send(ctx context.Context, req SendMessageRequest, client 
 	if err != nil {
 		return nil, err
 	}
-	if req.Message == "" && req.MediaPath == "" {
+	if req.Message == "" && req.MediaPath == "" && req.Kind == "" {
 		return nil, errors.New("missing message or file")
 	}
 	if req.Key == "" {
@@ -132,7 +149,11 @@ func (s *MessageStore) send(ctx context.Context, req SendMessageRequest, client 
 		return nil, errors.New("idempotency key too long")
 	}
 	result := object{"idempotency_key": req.Key, "chat_jid": chat.String(), "success": false}
-	fingerprintData, _ := json.Marshal([]any{chat.String(), req.Message, req.MediaPath, req.ReplyID, req.ReplyChat, req.Voice})
+	fields := []any{chat.String(), req.Message, req.MediaPath, req.ReplyID, req.ReplyChat, req.Voice}
+	if req.Kind != "" || req.Parent != "" || req.Forward || req.Private || len(req.Mentions) > 0 {
+		fields = append(fields, req.richFields, req.Private, req.Forward)
+	}
+	fingerprintData, _ := json.Marshal(fields)
 	fingerprint := sha256.Sum256(fingerprintData)
 	if !req.Preview {
 		var matches bool
@@ -151,14 +172,44 @@ func (s *MessageStore) send(ctx context.Context, req SendMessageRequest, client 
 			return nil, err
 		}
 	}
+	guardChat := chat.String()
+	if req.Private {
+		guardChat = req.SourceChat
+	}
+	if err := s.checkGuard(ctx, guardChat, req.Guard); err != nil {
+		return nil, err
+	}
 	quote, err := s.quote(ctx, req, chat, own)
 	if err != nil {
 		return nil, err
 	}
 	if quote != nil {
-		result["reply_to"] = object{"id": req.ReplyID, "chat_jid": chat.String(), "sender": quote.GetParticipant(), "content": extractTextContent(quote.QuotedMessage), "message_type": messageType(quote.QuotedMessage)}
+		result["reply_to"] = object{"id": req.ReplyID, "chat_jid": guardChat, "sender": quote.GetParticipant(), "content": extractTextContent(quote.QuotedMessage), "message_type": messageType(quote.QuotedMessage)}
+	}
+	if req.Forward || len(req.Mentions) > 0 {
+		if quote == nil {
+			quote = &waProto.ContextInfo{}
+		}
+		if req.Forward {
+			quote.IsForwarded = proto.Bool(true)
+			quote.ForwardingScore = proto.Uint32(1)
+		}
+		users, err := userJIDs(req.Mentions)
+		if err != nil {
+			return nil, err
+		}
+		for _, user := range users {
+			quote.MentionedJID = append(quote.MentionedJID, user.String())
+		}
 	}
 	if req.Preview {
+		result["content"] = req.Message
+		result["details"] = req.richFields
+		result["media_path"] = req.MediaPath
+		result["event_cursor"], err = readCursor(ctx, s.db)
+		if err != nil {
+			return nil, err
+		}
 		var name string
 		if err := s.db.QueryRowContext(ctx, "SELECT coalesce(name,'') FROM directory WHERE jid=?", chat.String()).Scan(&name); err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return nil, err
@@ -180,6 +231,12 @@ func (s *MessageStore) send(ctx context.Context, req SendMessageRequest, client 
 	if !ready() {
 		return fail(errors.New("connection changed before sending"))
 	}
+	if err := s.checkGuard(ctx, guardChat, req.Guard); err != nil {
+		return fail(err)
+	}
+	if req.Parent != "" {
+		attachAlbum(req, msg, chat)
+	}
 	id := client.GenerateMessageID()
 	// Reserve before dispatch. A crash or timeout leaves an uncertain outcome
 	// that must never be retried automatically.
@@ -191,7 +248,10 @@ func (s *MessageStore) send(ctx context.Context, req SendMessageRequest, client 
 		return nil, errors.New("request already reserved, check send status using the same key")
 	}
 	result["message_id"] = id
-	if err := ctx.Err(); err != nil {
+	if err = ctx.Err(); err == nil {
+		err = s.checkGuard(ctx, guardChat, req.Guard)
+	}
+	if err != nil {
 		_, _ = s.db.Exec("DELETE FROM outgoing_requests WHERE request_key=? AND message_id=?", req.Key, id)
 		return fail(err)
 	}
@@ -199,6 +259,9 @@ func (s *MessageStore) send(ctx context.Context, req SendMessageRequest, client 
 	if err != nil {
 		result["state"], result["message"] = "unknown", "Delivery uncertain. Check this request before retrying: "+err.Error()
 		return result, nil
+	}
+	if resp.ServerID > 0 {
+		result["server_id"] = resp.ServerID
 	}
 	if resp.ID != "" {
 		id = resp.ID
@@ -212,7 +275,7 @@ func (s *MessageStore) send(ctx context.Context, req SendMessageRequest, client 
 	if stamp.IsZero() {
 		stamp = time.Now()
 	}
-	if err := s.ingest(id, chat.String(), own.ToNonAD().String(), "", stamp, true, msg); err != nil {
+	if err := s.ingestFrom("agent", id, chat.String(), own.ToNonAD().String(), "", stamp, true, msg); err != nil {
 		result["history_error"] = err.Error()
 	}
 	return result, nil

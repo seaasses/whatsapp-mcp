@@ -12,16 +12,16 @@ import (
 	"time"
 )
 
-var notes = []string{"Local synced history only; missing messages and metadata do not imply absence in WhatsApp.", "not_captured means reply/mention/forwarding metadata was not captured; null is unknown.", "reply_to is an explicit WhatsApp quote, never inferred from proximity. quoted is the snapshot at reply time; message is the stored parent.", "Reactions include only observed updates. Read receipts, delivery status, edits and deletions are not tracked.", "Listing messages reuses saved audio transcripts in media.transcription. Message content may be the caption or a type placeholder.", "Chronological order uses message timestamps; equal timestamps use IDs for deterministic ordering, not proven send order."}
+var notes = []string{"Local synced history only; missing messages and metadata do not imply absence in WhatsApp.", "not_captured means reply/mention/forwarding metadata was not captured; null is unknown.", "reply_to is an explicit WhatsApp quote, never inferred from proximity. quoted is the snapshot at reply time; message is the stored parent.", "Only observed changes are available. Use get_message_info for receipts, poll votes and structured content.", "Listing messages reuses saved audio transcripts in media.transcription. Message content may be the caption or a type placeholder.", "Chronological order uses message timestamps; equal timestamps use IDs for deterministic ordering, not proven send order."}
 
 const projection = `SELECT m.id,m.chat_jid,m.sender,coalesce(m.content,'') AS content,replace(m.timestamp,' ','T') AS timestamp,
-julianday(m.timestamp) AS stamp,m.is_from_me,nullif(m.media_type,'') AS media_type,m.filename,m.file_length,m.file_sha256 FROM messages m `
+julianday(m.timestamp) AS stamp,m.is_from_me,m.edited_ms,m.expires_at,EXISTS(SELECT 1 FROM attributes a WHERE a.chat_jid=m.chat_jid AND a.id=m.id AND a.name='star' AND a.value='true') AS starred,nullif(m.media_type,'') AS media_type,m.filename,m.file_length,m.file_sha256 FROM visible_messages m `
 const newest = " ORDER BY stamp DESC,m.chat_jid DESC,m.id DESC "
 
 // Prefer the LID copy when linked histories contain the same event. The
 // predicate runs before pagination, preserving independent IDs in other chats.
 const uniqueEvent = ` AND (m.chat_jid NOT LIKE '%@s.whatsapp.net' OR NOT EXISTS (
- SELECT 1 FROM contact_names x JOIN messages copy ON copy.chat_jid=x.jid AND copy.id=m.id
+ SELECT 1 FROM contact_names x JOIN visible_messages copy ON copy.chat_jid=x.jid AND copy.id=m.id
  WHERE x.other_jid=m.chat_jid AND x.jid LIKE '%@lid' AND copy.is_from_me=m.is_from_me)) `
 
 type messageKey struct{ chat, id string }
@@ -82,6 +82,7 @@ func (d *reader) sender(sender, me any) any {
 	return nil
 }
 func (d *reader) preview(m object) {
+	m["starred"] = m["starred"] == int64(1)
 	m["sender_name"] = d.sender(m["sender"], m["is_from_me"])
 	delete(m, "stamp")
 	delete(m, "filename")
@@ -141,7 +142,7 @@ func (d *reader) enrich(items []object) error {
 	transcripts := map[string]transcript{}
 	selection := currentTranscriptKey("")
 	rows, err := d.tx.QueryContext(d.ctx, wanted+`SELECT sha256,id,transcription,model,backend,device FROM audio_transcripts WHERE language=? AND model_selection=? AND version=? AND sha256 IN (
- SELECT lower(hex(m.file_sha256)) FROM wanted w CROSS JOIN messages m ON m.id=w.id AND m.chat_jid=w.chat WHERE m.file_sha256 IS NOT NULL)`, string(raw), selection.language, selection.selection, transcriptVersion)
+ SELECT lower(hex(m.file_sha256)) FROM wanted w CROSS JOIN visible_messages m ON m.id=w.id AND m.chat_jid=w.chat WHERE m.file_sha256 IS NOT NULL)`, string(raw), selection.language, selection.selection, transcriptVersion)
 	if err != nil {
 		return err
 	}
@@ -209,7 +210,17 @@ func (d *reader) enrich(items []object) error {
 					reply["message"] = parent
 					reply["resolution"] = "stored"
 				} else if ref.Quoted != nil {
-					reply["resolution"] = "quoted_only"
+					var hidden bool
+					err := d.tx.QueryRowContext(d.ctx, `SELECT EXISTS(SELECT 1 FROM messages WHERE chat_jid=? AND id=?) OR EXISTS(SELECT 1 FROM revisions WHERE chat_jid=? AND id=? AND removed)`, ref.ChatJID, ref.ID, ref.ChatJID, ref.ID).Scan(&hidden)
+					if err != nil {
+						return err
+					}
+					if hidden {
+						delete(reply, "quoted")
+						reply["resolution"] = "unavailable"
+					} else {
+						reply["resolution"] = "quoted_only"
+					}
 				} else {
 					reply["resolution"] = "missing"
 				}
@@ -357,6 +368,48 @@ func (d *reader) list(q readRequest) (any, error) {
 		}
 		sql += " AND m.sender IN (?,?,?,?)"
 		args = append(args, sender, linked, strings.Split(sender, "@")[0], strings.Split(linked, "@")[0])
+	}
+	switch q.Filter {
+	case "mentions", "replies":
+		expr, values := selfFilter(q.Filter, q.Self)
+		sql += " AND " + expr
+		args = append(args, values...)
+	case "media":
+		sql += " AND m.media_type!=''"
+	case "reactions":
+		sql += " AND EXISTS(SELECT 1 FROM message_reactions r WHERE r.chat_jid=m.chat_jid AND r.message_id=m.id AND r.emoji!='')"
+	case "status":
+		sql += " AND m.chat_jid='status@broadcast'"
+	case "", "all":
+	default:
+		return nil, invalid("invalid message filter")
+	}
+	if q.Starred != nil {
+		sql += " AND starred=?"
+		args = append(args, *q.Starred)
+	}
+	if q.Label != "" {
+		sql += " AND EXISTS(SELECT 1 FROM attributes a WHERE a.chat_jid=m.chat_jid AND a.id=m.id AND a.name=? AND a.value='true')"
+		args = append(args, "label:"+q.Label)
+	}
+	if q.HasLink {
+		sql += " AND (instr(lower(m.content),'https://')>0 OR instr(lower(m.content),'http://')>0)"
+	}
+	if q.Filename != "" {
+		sql += " AND instr(fold(coalesce(m.filename,'')),?)>0"
+		args = append(args, fold(q.Filename))
+	}
+	if q.Mention != "" {
+		sql += ` AND EXISTS(SELECT 1 FROM message_metadata x,json_each(x.metadata_json,'$.mentions') a WHERE x.chat_jid=m.chat_jid AND x.id=m.id AND a.value=?)`
+		args = append(args, q.Mention)
+	}
+	if q.Kind != "" {
+		sql += ` AND EXISTS(SELECT 1 FROM message_metadata x WHERE x.chat_jid=m.chat_jid AND x.id=m.id AND json_extract(x.metadata_json,'$.message_type')=?)`
+		args = append(args, q.Kind)
+	}
+	if q.ReplyID != "" {
+		sql += " AND EXISTS(SELECT 1 FROM message_metadata x WHERE x.chat_jid=m.chat_jid AND x.id=m.id AND x.reply_to_id=?)"
+		args = append(args, q.ReplyID)
 	}
 	if q.Query != "" {
 		key := currentTranscriptKey("")

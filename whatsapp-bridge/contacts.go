@@ -53,7 +53,7 @@ func (s *MessageStore) refreshContacts(ctx context.Context, client *whatsmeow.Cl
 	if err != nil {
 		return err
 	}
-	rows, err := s.db.QueryContext(ctx, "SELECT jid FROM chats WHERE jid LIKE '%@lid' OR jid LIKE '%@s.whatsapp.net'")
+	rows, err := s.db.QueryContext(ctx, "SELECT jid FROM chats")
 	if err != nil {
 		return err
 	}
@@ -75,6 +75,28 @@ func (s *MessageStore) refreshContacts(ctx context.Context, client *whatsmeow.Cl
 	type entry struct{ jid, other, full, profile, business string }
 	entries := make([]entry, 0, len(chats))
 	for _, chat := range chats {
+		if client.Store.ChatSettings != nil {
+			flags, err := client.Store.ChatSettings.GetChatSettings(ctx, chat)
+			if err != nil {
+				return err
+			}
+			if flags.Found {
+				var until int64
+				if !flags.MutedUntil.IsZero() {
+					until = flags.MutedUntil.Unix()
+				}
+				_, err = s.db.ExecContext(ctx, `INSERT INTO chat_flags(chat_jid,muted_until,pinned,archived) VALUES(?,?,?,?)
+                ON CONFLICT(chat_jid) DO UPDATE SET muted_until=coalesce(chat_flags.muted_until,excluded.muted_until),
+                pinned=coalesce(chat_flags.pinned,excluded.pinned),archived=coalesce(chat_flags.archived,excluded.archived)
+                WHERE chat_flags.muted_until IS NULL OR chat_flags.pinned IS NULL OR chat_flags.archived IS NULL`, chat.String(), until, flags.Pinned, flags.Archived)
+				if err != nil {
+					return err
+				}
+			}
+		}
+		if chat.Server != types.HiddenUserServer && chat.Server != types.DefaultUserServer {
+			continue
+		}
 		var other types.JID
 		if chat.Server == types.HiddenUserServer {
 			other, err = client.Store.LIDs.GetPNForLID(ctx, chat)

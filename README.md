@@ -145,11 +145,26 @@ API for each database. A copy of the main database alone may omit writes.
 The Go binary embeds tool names, descriptions and input schemas from
 `whatsapp-bridge/tools.json`. Clients discover them over the local HTTP
 connection by calling the MCP method `tools/list`.
-Read tools include list_accounts, search_contacts, list_chats, get_chat,
-get_direct_chat_by_contact, get_contact_chats, list_messages,
-get_message_context and get_last_interaction. The remaining tools are
-send_message, send_file, send_audio_message, download_media, add_account,
-rename_account, reconnect_account, set_contact_nickname, get_send_status and backfill_history.
+The MCP exposes 45 tools. Reopen clients that cache schemas after updates.
+
+### Agent workflows
+
+- Use `get_capabilities` for account scopes, network requirements, experimental features and, with a group or channel JID, posting rights.
+- Use `list_events` with `cursor="latest"` to start now or omit it to replay changes observed since installation. Pass `next_cursor` to `wait_for_events` (up to 60 seconds) or `list_events`. Keep separate cursors per consumer, account and filter. Acknowledge a page in your own application after processing. Changing accounts or restoring an older database may require a fresh cursor.
+- Sequences track local observation order. Original event times are separate. Live inbound messages, linked-device activity, historical imports and bridge sends are distinguished. Missing events during downtime remain unknown. The bridge does not launch an agent or schedule jobs.
+- `list_chats` supports unread, direct, groups, mentions, replies, channels, archived, pinned and muted filters. The local unread estimate combines an observed baseline and subsequent changes. A null count means the baseline is unknown. `observed_unread` only covers incoming events recorded by this installation.
+- `list_messages` supports media, status, mentions, replies, reactions, filename, links, type, label and starred filters. `get_message_info` returns observed receipts, revisions and structured details. Read receipts and playback receipts are explicit `message_action` operations. Marking a chat read is a separate `chat_action` with a message anchor.
+- `list_calls` shows observed signaling. `call_action` can reject incoming calls. `list_labels` shows observed label data. `search_address_book` includes contacts with no chat. `list_groups` supports common groups. `contact_info`, `account_info`, `group_info`, `channel_info` and `get_order` retrieve additional details.
+- `message_action` supports reactions, removals, editing, revocation, deleting for yourself, starring, labels, pins, voting and receipts. `chat_action` handles read markers, organization, clearing, deletion, typing and timers. `group_action`, `account_action` and `channel_action` manage membership, settings, privacy, roles and subscriptions. See the schemas for operation-specific parameters.
+- `send_structured` accepts polls, events, location, vCards, links, WebP stickers and looping MP4. Use `forward_message` for existing text/media, `reply_privately` for group and Status replies, `publish_status` for your configured audience, `send_album` for grouped media and ordinary text/file tools for channel posts.
+- All mutations require user intent. Set `preview=true` to inspect a proposed operation. Previews do not establish remote permission or validate all server constraints. Preserve the same `idempotency_key` across retries. Check `list_actions` for logged commands and sends. A server error or interrupted request may have an unknown outcome. The remote client can reject unsupported formats, permissions or expired actions.
+- For conditional sends pass `sync_status.event_cursor` from a recent history read as `if_unchanged_since`. The guard checks locally observed messages and revisions before dispatch. A remote event may still race with that check. `batch_actions` processes up to 50 operations in sequence, requiring stable individual keys for writes. Inspect every item, especially after partial success.
+- The journal starts with the upgrade. Earlier data may lack flags, participant receipts, poll options and structured details. The read layer hides known expired, cleared, revoked and view-once items. This is not secure erasure of existing databases, exported files or backups. Status posts expire locally after 24 hours. The service never infers that an unobserved message was read.
+- The installed client lacks a complete call media stack, native broadcast list delivery, live-location streaming, payment execution, full catalog management, RSVP handling, cloud restoration, protected/custom chat lists and management of all account devices. The bridge reports unsupported capabilities explicitly.
+
+### Optional delegation
+
+`WA_DELEGATION_FILE` points to a local JSON file keyed by immutable account ID. A file entry such as `{"account-id":{"scopes":["read","write"],"write_chats":["123@lid"]}}` grants account-wide reading and restricts write destinations. Scopes are `read`, `write`, `admin` and `privacy`. Administrative and privacy settings require the corresponding scope. Scope changes apply to subsequent calls. In restricted mode legacy REST API routes are disabled. Without a file the local user has all scopes. This policy is shared by local MCP clients. Use separate services for independent trust boundaries.
 
 ### Finding people and searching history
 
@@ -256,9 +271,7 @@ The schema migration adds `message_metadata` and `message_reactions` tables and
 indexes without deleting existing messages. Old records have
 `metadata_status: not_captured`: null reply/forwarding/mention data means
 unknown, not absent. Re-synced payloads can enrich old messages, but metadata that
-WhatsApp no longer supplies cannot be reconstructed. Only observed reactions are
-available; history snapshots of reactions, read/delivery receipts, message edits,
-deletions, poll votes and media understanding are not tracked. The local store is
+WhatsApp no longer supplies cannot be reconstructed. Receipts, message changes, reactions and poll votes depend on events observed by this device. The local store is
 not a guarantee of complete WhatsApp history. No raw protocol payloads, media keys
 or thumbnails are exposed through the message reader.
 

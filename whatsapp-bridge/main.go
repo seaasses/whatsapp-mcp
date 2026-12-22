@@ -81,9 +81,16 @@ func NewMessageStore(dir string) (*MessageStore, error) {
 		db.Close()
 		return nil, err
 	}
-	if _, err := db.Exec(transcriptSchema + ";" + outgoingSchema + contactSchema + backfillSchema); err != nil {
+	if _, err := db.Exec(transcriptSchema + ";" + outgoingSchema + contactSchema + backfillSchema + agentSchema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("initialize audio transcripts: %w", err)
+	}
+	if _, err = db.Exec(`INSERT OR IGNORE INTO lifetime(chat_jid,id,expires)
+ SELECT x.chat_jid,x.id,CASE WHEN json_extract(x.metadata_json,'$.is_view_once') THEN 0 ELSE unixepoch(m.timestamp)+json_extract(x.metadata_json,'$.expiration_seconds') END
+ FROM message_metadata x JOIN messages m ON m.chat_jid=x.chat_jid AND m.id=x.id
+ WHERE json_extract(x.metadata_json,'$.is_view_once') OR json_extract(x.metadata_json,'$.expiration_seconds')>0`); err != nil {
+		db.Close()
+		return nil, err
 	}
 	return store, nil
 }
@@ -133,6 +140,9 @@ func extractTextContent(msg *waProto.Message) string {
 		return ""
 	}
 
+	if e := msg.GetEventMessage(); e != nil {
+		return e.GetName() + " " + e.GetDescription()
+	}
 	if img := msg.GetImageMessage(); img != nil {
 		return img.GetCaption()
 	}
@@ -290,7 +300,7 @@ func (store *MessageStore) GetMediaInfo(id, chatJID string) (string, string, str
 	var fileLength uint64
 
 	err := store.db.QueryRow(
-		"SELECT coalesce(media_type, ''), coalesce(filename, ''), coalesce(url, ''), media_key, file_sha256, file_enc_sha256, coalesce(file_length, 0) FROM messages WHERE id = ? AND chat_jid = ?",
+		"SELECT coalesce(media_type, ''), coalesce(filename, ''), coalesce(url, ''), media_key, file_sha256, file_enc_sha256, coalesce(file_length, 0) FROM messages WHERE rowid=(SELECT source_rowid FROM visible_messages WHERE id = ? AND chat_jid = ?)",
 		id, chatJID,
 	).Scan(&mediaType, &filename, &url, &mediaKey, &fileSHA256, &fileEncSHA256, &fileLength)
 
@@ -537,7 +547,7 @@ func startRESTServer(configured *accounts, port int) (*http.Server, error) {
 	mux.Handle("/mcp", mcpHandler(configured))
 	mux.HandleFunc("GET /pair/{token}", configured.connections.serveQR)
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Origin") != "" || (r.Host != "127.0.0.1:8080" && r.Host != "localhost:8080") {
+		if os.Getenv("WA_DELEGATION_FILE") != "" || r.Header.Get("Origin") != "" || (r.Host != "127.0.0.1:8080" && r.Host != "localhost:8080") {
 			http.Error(w, "Local clients only", http.StatusForbidden)
 			return
 		}
