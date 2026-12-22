@@ -938,53 +938,6 @@
     }
   },
   {
-    "name": "wait_for_events",
-    "description": "Wait up to 60 seconds for observed changes ordered by local arrival. Independent cursors per account and filters. History imports are historical. Resolve content by chat and message IDs.",
-    "inputSchema": {
-      "type": "object",
-      "properties": {
-        "account": {
-          "type": "string",
-          "minLength": 1,
-          "description": "Account alias; required for multiple accounts."
-        },
-        "cursor": {
-          "type": "string",
-          "minLength": 1,
-          "description": "Opaque next_cursor, latest to start now, omit to replay the local journal."
-        },
-        "chat_jid": {
-          "type": "string",
-          "minLength": 1
-        },
-        "kind": {
-          "type": "string",
-          "minLength": 1
-        },
-        "source": {
-          "type": "string",
-          "enum": [
-            "live",
-            "history",
-            "device",
-            "agent"
-          ]
-        },
-        "limit": {
-          "type": "integer",
-          "minimum": 1,
-          "maximum": 500
-        },
-        "timeout_seconds": {
-          "type": "integer",
-          "minimum": 1,
-          "maximum": 60
-        }
-      },
-      "additionalProperties": false
-    }
-  },
-  {
     "name": "get_message_info",
     "description": "Observed message receipts, participant IDs, changes, expiration, stars, location, contact, poll and vote details. Missing evidence is unknown.",
     "inputSchema": {

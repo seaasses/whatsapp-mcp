@@ -145,12 +145,12 @@ API for each database. A copy of the main database alone may omit writes.
 The Go binary embeds tool names, descriptions and input schemas from
 `whatsapp-bridge/tools.json`. Clients discover them over the local HTTP
 connection by calling the MCP method `tools/list`.
-The MCP exposes 45 tools. Reopen clients that cache schemas after updates.
+The MCP exposes 44 tools. Reopen clients that cache schemas after updates.
 
 ### Agent workflows
 
 - Use `get_capabilities` for account scopes, network requirements, experimental features and, with a group or channel JID, posting rights.
-- Use `list_events` with `cursor="latest"` to start now or omit it to replay changes observed since installation. Pass `next_cursor` to `wait_for_events` (up to 60 seconds) or `list_events`. Keep separate cursors per consumer, account and filter. Acknowledge a page in your own application after processing. Changing accounts or restoring an older database may require a fresh cursor.
+- Use `list_events` to inspect changes already recorded in the local journal. Pass `next_cursor` to page through the results with the same account and filters. An empty page returns immediately.
 - Sequences track local observation order. Original event times are separate. Live inbound messages, linked-device activity, historical imports and bridge sends are distinguished. Missing events during downtime remain unknown. The bridge does not launch an agent or schedule jobs.
 - `list_chats` supports unread, direct, groups, mentions, replies, channels, archived, pinned and muted filters. The local unread estimate combines an observed baseline and subsequent changes. A null count means the baseline is unknown. `observed_unread` only covers incoming events recorded by this installation.
 - `list_messages` supports media, status, mentions, replies, reactions, filename, links, type, label and starred filters. `get_message_info` returns observed receipts, revisions and structured details. Read receipts and playback receipts are explicit `message_action` operations. Marking a chat read is a separate `chat_action` with a message anchor.

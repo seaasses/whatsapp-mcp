@@ -51,7 +51,7 @@ func TestAgentEventsResumeAndGuard(t *testing.T) {
 	if err := s.checkGuard(t.Context(), "other@g.us", cursor); err != nil {
 		t.Fatal(err)
 	}
-	first, err := s.readEvents(t.Context(), eventQuery{Cursor: cursor, Limit: 1}, false)
+	first, err := s.readEvents(t.Context(), eventQuery{Cursor: cursor, Limit: 1})
 	if err != nil || first["has_more"] != true || first["events"].([]object)[0]["message_id"] != "one" {
 		t.Fatal(first, err)
 	}
@@ -61,13 +61,13 @@ func TestAgentEventsResumeAndGuard(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer reopened.Close()
-	next, err := reopened.readEvents(t.Context(), eventQuery{Cursor: first["next_cursor"].(string)}, true)
+	next, err := reopened.readEvents(t.Context(), eventQuery{Cursor: first["next_cursor"].(string)})
 	if err != nil || len(next["events"].([]object)) != 1 || next["events"].([]object)[0]["source"] != "history" {
 		t.Fatal(next, err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, err := reopened.readEvents(ctx, eventQuery{Cursor: "latest"}, true); !errors.Is(err, context.Canceled) {
+	if _, err := reopened.readEvents(ctx, eventQuery{Cursor: "latest"}); !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
 	}
 }
@@ -160,28 +160,6 @@ func TestScopes(t *testing.T) {
 		t.Fatal("unexpected grant")
 	}
 	if err := rules.authorize("send_message", object{"recipient": "123@lid"}); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestWaitForMatchingChange(t *testing.T) {
-	s := contextStore(t)
-	started, err := s.readEvents(t.Context(), eventQuery{Cursor: "latest"}, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
-	defer cancel()
-	done := make(chan error, 1)
-	go func() {
-		page, err := s.readEvents(ctx, eventQuery{Cursor: started["next_cursor"].(string), Chat: "chat@g.us", Kind: "message", Timeout: 2}, true)
-		if err == nil && len(page["events"].([]object)) != 1 {
-			err = errors.New("wait missed event")
-		}
-		done <- err
-	}()
-	addIncoming(t, s, "wanted", "hi", 900)
-	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
 }

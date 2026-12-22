@@ -109,10 +109,9 @@ type eventQuery struct {
 	Kind    string `json:"kind"`
 	Source  string `json:"source"`
 	Limit   int    `json:"limit"`
-	Timeout int    `json:"timeout_seconds"`
 }
 
-func (s *MessageStore) readEvents(ctx context.Context, q eventQuery, wait bool) (object, error) {
+func (s *MessageStore) readEvents(ctx context.Context, q eventQuery) (object, error) {
 	var token string
 	if err := s.db.QueryRowContext(ctx, "SELECT token FROM stream_identity").Scan(&token); err != nil {
 		return nil, err
@@ -120,11 +119,8 @@ func (s *MessageStore) readEvents(ctx context.Context, q eventQuery, wait bool) 
 	if q.Limit == 0 {
 		q.Limit = 100
 	}
-	if q.Limit < 1 || q.Limit > 500 || q.Timeout < 0 || q.Timeout > 60 {
+	if q.Limit < 1 || q.Limit > 500 {
 		return nil, invalid("invalid event bounds")
-	}
-	if q.Timeout == 0 {
-		q.Timeout = 20
 	}
 	var after int64
 	if q.Cursor != "" && q.Cursor != "latest" {
@@ -140,22 +136,7 @@ func (s *MessageStore) readEvents(ctx context.Context, q eventQuery, wait bool) 
 			return nil, err
 		}
 	}
-	deadline := time.Now().Add(time.Duration(q.Timeout) * time.Second)
-	for {
-		page, err := s.eventPage(ctx, token, q, after)
-		if err != nil {
-			return nil, err
-		}
-		if !wait || len(page["events"].([]object)) > 0 || time.Now().After(deadline) {
-			return page, nil
-		}
-		after = page["through"].(int64)
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-time.After(300 * time.Millisecond):
-		}
-	}
+	return s.eventPage(ctx, token, q, after)
 }
 
 func (s *MessageStore) eventPage(ctx context.Context, token string, q eventQuery, after int64) (object, error) {

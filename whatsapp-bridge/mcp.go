@@ -184,7 +184,7 @@ func mcpHandler(configured *accounts) http.Handler {
 func (b *bridgeMCP) call(ctx context.Context, op string, args json.RawMessage) (any, error) {
 	session := b.session.Load()
 	switch op {
-	case "list_events", "wait_for_events", "get_capabilities", "get_message_info", "list_actions", "list_calls", "list_labels",
+	case "list_events", "get_capabilities", "get_message_info", "list_actions", "list_calls", "list_labels",
 		"list_groups", "group_info", "channel_info", "contact_info", "account_info", "search_address_book",
 		"message_action", "chat_action", "group_action", "channel_action", "account_action", "call_action":
 		return b.agentTool(ctx, op, args)

@@ -143,12 +143,12 @@ func (b *bridgeMCP) agentTool(ctx context.Context, op string, raw json.RawMessag
 		return nil, err
 	}
 	switch op {
-	case "list_events", "wait_for_events":
+	case "list_events":
 		var q eventQuery
 		if err := json.Unmarshal(raw, &q); err != nil {
 			return nil, err
 		}
-		data, err := b.store.readEvents(ctx, q, op == "wait_for_events")
+		data, err := b.store.readEvents(ctx, q)
 		if err == nil {
 			data["sync_status"] = b.session.Load().status()
 		}
